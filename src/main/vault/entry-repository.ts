@@ -1,0 +1,377 @@
+import { randomUUID } from 'node:crypto';
+import { z } from 'zod';
+import { BODY_MAX_LENGTH, TITLE_MAX_LENGTH } from '@shared/constants';
+import type {
+  AssetId,
+  CreateEntryInput,
+  EntryDocument,
+  EntryId,
+  EntryList,
+  EntryPayload,
+  EntrySummary,
+  LocalDate,
+  SaveEntryInput,
+  SaveEntryResult,
+} from '@shared/entry';
+import { extractAssetIds, toExcerpt } from '@shared/markdown-text';
+import { AppFailure } from '../app-error';
+import { openEnvelope, sealEnvelope } from '../crypto/envelope';
+import type { AssetRepository } from './asset-repository';
+import type { VaultFiles } from './vault-files';
+
+const LOAD_CONCURRENCY = 16;
+const UUID_V4_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const LOCAL_DATE_REGEX = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+export function isValidLocalDate(value: string): boolean {
+  const match = LOCAL_DATE_REGEX.exec(value);
+  if (match === null) return false;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const date = new Date(Date.UTC(year, month - 1, day));
+  return (
+    date.getUTCFullYear() === year &&
+    date.getUTCMonth() === month - 1 &&
+    date.getUTCDate() === day
+  );
+}
+
+const entryPayloadSchema = z
+  .object({
+    schema: z.literal(1),
+    id: z.string().regex(UUID_V4_REGEX),
+    localDate: z.string().refine(isValidLocalDate),
+    createdAt: z.string().min(1),
+    tzOffsetMinutes: z.number().int().min(-840).max(840),
+    updatedAt: z.string().min(1),
+    revision: z.number().int().positive(),
+    deviceId: z.string().min(1),
+    deletedAt: z.string().min(1).nullable(),
+    title: z.string(),
+    body: z.string(),
+  })
+  .passthrough();
+
+type StoredEntryPayload = EntryPayload & Record<string, unknown>;
+
+interface IndexedEntry {
+  summary: EntrySummary;
+  assetIds: Set<AssetId>;
+}
+
+function formatLocalDate(date: Date): LocalDate {
+  const year = date.getFullYear().toString().padStart(4, '0');
+  const month = (date.getMonth() + 1).toString().padStart(2, '0');
+  const day = date.getDate().toString().padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+function toSummary(payload: EntryPayload, assetIds: ReadonlySet<AssetId>): EntrySummary {
+  return {
+    id: payload.id,
+    localDate: payload.localDate,
+    createdAt: payload.createdAt,
+    tzOffsetMinutes: payload.tzOffsetMinutes,
+    updatedAt: payload.updatedAt,
+    revision: payload.revision,
+    title: payload.title,
+    excerpt: toExcerpt(payload.body),
+    hasImages: assetIds.size > 0,
+  };
+}
+
+function parseEntryPayload(rawUtf8: string, expectedId: EntryId): StoredEntryPayload {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawUtf8);
+  } catch {
+    throw new AppFailure('DECRYPT_FAILED', 'Entry payload is not valid JSON');
+  }
+
+  if (typeof parsed === 'object' && parsed !== null && 'schema' in parsed) {
+    const schema = (parsed as { schema?: unknown }).schema;
+    if (typeof schema === 'number' && schema > 1) {
+      throw new AppFailure('UNSUPPORTED_VERSION', 'Unsupported entry schema version');
+    }
+  }
+
+  const result = entryPayloadSchema.safeParse(parsed);
+  if (!result.success || result.data.id !== expectedId) {
+    throw new AppFailure('DECRYPT_FAILED', 'Entry payload validation failed');
+  }
+
+  return result.data as StoredEntryPayload;
+}
+
+export interface EntryRepositoryOptions {
+  vaultFiles: VaultFiles;
+  dek: Buffer;
+  deviceId: string;
+  now?: () => Date;
+  assetRepository?: AssetRepository;
+}
+
+export class EntryRepository {
+  private readonly vaultFiles: VaultFiles;
+  private dek: Buffer | null;
+  private readonly deviceId: string;
+  private readonly now: () => Date;
+  private readonly assetRepository?: AssetRepository;
+  private readonly index = new Map<EntryId, IndexedEntry>();
+  private readonly entryChains = new Map<EntryId, Promise<void>>();
+  private unreadableCount = 0;
+
+  constructor(options: EntryRepositoryOptions) {
+    this.vaultFiles = options.vaultFiles;
+    this.dek = options.dek;
+    this.deviceId = options.deviceId;
+    this.now = options.now ?? (() => new Date());
+    this.assetRepository = options.assetRepository;
+  }
+
+  /** 同一篇的 save / delete 整段序列化，避免競態覆寫或刪除後復活。 */
+  private serializeEntry<T>(id: EntryId, task: () => Promise<T>): Promise<T> {
+    const prev = this.entryChains.get(id) ?? Promise.resolve();
+    const run = prev.then(task, task);
+    const cleanup = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.entryChains.set(id, cleanup);
+    void cleanup.finally(() => {
+      if (this.entryChains.get(id) === cleanup) {
+        this.entryChains.delete(id);
+      }
+    });
+    return run;
+  }
+
+  private requireDek(): Buffer {
+    if (this.dek === null) {
+      throw new AppFailure('LOCKED', 'Vault is locked');
+    }
+    return this.dek;
+  }
+
+  private async readAndDecrypt(id: EntryId): Promise<StoredEntryPayload> {
+    const dek = this.requireDek();
+    const file = await this.vaultFiles.readEntry(id);
+    const plaintext = openEnvelope({ kind: 'entry', id, dek, file });
+    return parseEntryPayload(plaintext.toString('utf8'), id);
+  }
+
+  async load(): Promise<{ unreadableCount: number }> {
+    this.requireDek();
+    this.index.clear();
+    this.unreadableCount = 0;
+
+    const ids = await this.vaultFiles.listEntryIds();
+    let cursor = 0;
+
+    const worker = async (): Promise<void> => {
+      while (cursor < ids.length) {
+        const id = ids[cursor++]!;
+        try {
+          const payload = await this.readAndDecrypt(id);
+          if (payload.deletedAt !== null) {
+            continue;
+          }
+          const assetIds = new Set(extractAssetIds(payload.body));
+          this.index.set(id, {
+            summary: toSummary(payload, assetIds),
+            assetIds,
+          });
+        } catch {
+          this.unreadableCount += 1;
+        }
+      }
+    };
+
+    const workerCount = Math.min(LOAD_CONCURRENCY, ids.length);
+    await Promise.all(Array.from({ length: workerCount }, () => worker()));
+
+    return { unreadableCount: this.unreadableCount };
+  }
+
+  list(): EntryList {
+    this.requireDek();
+    const entries = Array.from(this.index.values(), (item) => ({ ...item.summary }));
+    entries.sort((a, b) => {
+      if (a.createdAt !== b.createdAt) {
+        return a.createdAt > b.createdAt ? -1 : 1;
+      }
+      return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+    });
+    return {
+      entries,
+      unreadableCount: this.unreadableCount,
+    };
+  }
+
+  async get(id: EntryId): Promise<EntryDocument> {
+    const payload = await this.readAndDecrypt(id);
+    if (payload.deletedAt !== null) {
+      throw new AppFailure('NOT_FOUND', 'Entry has been deleted');
+    }
+    const assetIds = new Set(extractAssetIds(payload.body));
+    return {
+      ...toSummary(payload, assetIds),
+      body: payload.body,
+    };
+  }
+
+  async create(input: CreateEntryInput): Promise<SaveEntryResult> {
+    const dek = this.requireDek();
+    if (input.title.length > TITLE_MAX_LENGTH || input.body.length > BODY_MAX_LENGTH) {
+      throw new AppFailure('INVALID_INPUT', 'Title or body exceeds maximum length');
+    }
+    if (input.localDate !== undefined && !isValidLocalDate(input.localDate)) {
+      throw new AppFailure('INVALID_INPUT', 'Invalid localDate format');
+    }
+
+    const nowDate = this.now();
+    const iso = nowDate.toISOString();
+    const id = randomUUID();
+    const payload: EntryPayload = {
+      schema: 1,
+      id,
+      localDate: input.localDate ?? formatLocalDate(nowDate),
+      createdAt: iso,
+      tzOffsetMinutes: -nowDate.getTimezoneOffset(),
+      updatedAt: iso,
+      revision: 1,
+      deviceId: this.deviceId,
+      deletedAt: null,
+      title: input.title,
+      body: input.body,
+    };
+
+    const plaintext = Buffer.from(JSON.stringify(payload), 'utf8');
+    const encrypted = sealEnvelope({ kind: 'entry', id, dek, plaintext });
+    const durability = await this.vaultFiles.writeEntry(id, encrypted);
+
+    const assetIds = new Set(extractAssetIds(payload.body));
+    const summary = toSummary(payload, assetIds);
+    this.index.set(id, { summary, assetIds });
+
+    return { entry: { ...summary }, durability };
+  }
+
+  async save(input: SaveEntryInput): Promise<SaveEntryResult> {
+    if (input.title.length > TITLE_MAX_LENGTH || input.body.length > BODY_MAX_LENGTH) {
+      throw new AppFailure('INVALID_INPUT', 'Title or body exceeds maximum length');
+    }
+
+    return this.serializeEntry(input.id, async () => {
+      const dek = this.requireDek();
+      const indexed = this.index.get(input.id);
+      if (indexed === undefined) {
+        throw new AppFailure('NOT_FOUND', 'Entry not found');
+      }
+      if (indexed.summary.revision !== input.baseRevision) {
+        throw new AppFailure('REVISION_CONFLICT', 'Entry revision conflict');
+      }
+
+      // 讀出既有檔案以原樣保留 v2 可能加入的未知頂層欄位（CRYPTO_STORAGE §4.1）
+      const existing = await this.readAndDecrypt(input.id);
+      if (existing.deletedAt !== null) {
+        throw new AppFailure('NOT_FOUND', 'Entry has been deleted');
+      }
+      if (existing.revision !== input.baseRevision) {
+        throw new AppFailure('REVISION_CONFLICT', 'Entry revision conflict');
+      }
+
+      const nextPayload: StoredEntryPayload = {
+        ...existing,
+        updatedAt: this.now().toISOString(),
+        revision: existing.revision + 1,
+        deviceId: this.deviceId,
+        title: input.title,
+        body: input.body,
+      };
+
+      const plaintext = Buffer.from(JSON.stringify(nextPayload), 'utf8');
+      const encrypted = sealEnvelope({ kind: 'entry', id: input.id, dek, plaintext });
+      const durability = await this.vaultFiles.writeEntry(input.id, encrypted);
+
+      const assetIds = new Set(extractAssetIds(nextPayload.body));
+      const summary = toSummary(nextPayload, assetIds);
+      this.index.set(input.id, { summary, assetIds });
+
+      return { entry: { ...summary }, durability };
+    });
+  }
+
+  async delete(id: EntryId): Promise<void> {
+    return this.serializeEntry(id, async () => {
+      const dek = this.requireDek();
+      const indexed = this.index.get(id);
+      if (indexed === undefined) {
+        throw new AppFailure('NOT_FOUND', 'Entry not found');
+      }
+
+      const nowIso = this.now().toISOString();
+      // Tombstone：清除 title、body 與所有未知欄位（CRYPTO_STORAGE §5.3）
+      const tombstone: EntryPayload = {
+        schema: 1,
+        id,
+        localDate: indexed.summary.localDate,
+        createdAt: indexed.summary.createdAt,
+        tzOffsetMinutes: indexed.summary.tzOffsetMinutes,
+        updatedAt: nowIso,
+        revision: indexed.summary.revision + 1,
+        deviceId: this.deviceId,
+        deletedAt: nowIso,
+        title: '',
+        body: '',
+      };
+
+      const plaintext = Buffer.from(JSON.stringify(tombstone), 'utf8');
+      const encrypted = sealEnvelope({ kind: 'entry', id, dek, plaintext });
+      const durability = await this.vaultFiles.writeEntry(id, encrypted);
+
+      const candidateAssetIds = indexed.assetIds;
+      this.index.delete(id);
+
+      // unreadableCount > 0 時無法得知讀不到的日記是否引用這些圖片，留待孤兒清理
+      if (
+        durability === 'disk' &&
+        this.unreadableCount === 0 &&
+        this.assetRepository &&
+        candidateAssetIds.size > 0
+      ) {
+        const stillReferenced = this.getAllReferencedAssetIds();
+        for (const assetId of candidateAssetIds) {
+          if (!stillReferenced.has(assetId)) {
+            try {
+              await this.assetRepository.delete(assetId);
+            } catch {
+              // 日記已刪除，圖片刪除失敗不應讓 delete 回報失敗，留待孤兒清理
+            }
+          }
+        }
+      }
+    });
+  }
+
+  getAllReferencedAssetIds(): Set<AssetId> {
+    const referenced = new Set<AssetId>();
+    for (const item of this.index.values()) {
+      for (const id of item.assetIds) {
+        referenced.add(id);
+      }
+    }
+    return referenced;
+  }
+
+  getUnreadableCount(): number {
+    return this.unreadableCount;
+  }
+
+  dispose(): void {
+    this.index.clear();
+    this.unreadableCount = 0;
+    this.dek = null;
+  }
+}

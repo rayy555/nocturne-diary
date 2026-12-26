@@ -2,6 +2,8 @@
 
 指派對象：AGY（Neon Medium）。架構與規格已定案，請依序實作 M1 → M5。
 
+> 進度：M1、M2 已驗收。M3–M5 尚未開始。
+
 ## 0. 開始之前
 
 依序閱讀 [CRYPTO_STORAGE.md](CRYPTO_STORAGE.md)、[SPEC.md](SPEC.md)、`src/shared/`。
@@ -27,7 +29,7 @@ npm run test:e2e
 
 三者互不相依，可以同時執行。
 
-已完成、直接使用即可：建置與測試設定、`src/shared/*`、`src/preload/index.ts`、`src/main/index.ts` 的視窗安全設定、`tokens.css`、`tests/e2e/launch.ts`。
+已完成、直接使用即可：建置與測試設定、`src/shared/*`、`src/preload/index.ts`、`src/main/index.ts` 的視窗安全設定、M1 與 M2 的全部 main 行程模組、`tokens.css`、`tests/e2e/launch.ts`。
 
 ---
 

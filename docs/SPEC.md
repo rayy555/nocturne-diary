@@ -236,17 +236,17 @@ src/renderer/src/
 | 通道 | 可用狀態 | 說明與主要錯誤 |
 | --- | --- | --- |
 | `vault:choose-directory` | 非 `unlocked` | 開啟資料夾選擇器；取消回傳 `null`。`VAULT_PATH_FORBIDDEN` |
-| `vault:prepare` | 非 `unlocked` | `WEAK_PASSWORD`、`VAULT_ALREADY_EXISTS`、`INVALID_INPUT` |
+| `vault:prepare` | 非 `unlocked` | `WEAK_PASSWORD`、`VAULT_ALREADY_EXISTS`、`SETUP_EXPIRED`、`BUSY` |
 | `vault:copy-recovery-key` | 非 `unlocked` | 主行程寫入剪貼簿，60 秒後清除。`SETUP_EXPIRED` |
-| `vault:commit` | 非 `unlocked` | 確認組別錯誤為 `RECOVERY_KEY_MISMATCH`；`SETUP_EXPIRED`、`IO_ERROR` |
-| `vault:open-existing` | 非 `unlocked` | 成功後狀態為 `locked`。`VAULT_NOT_FOUND`、`VAULT_META_CORRUPT`、`UNSUPPORTED_VERSION` |
-| `session:get-state` | 任何 | |
+| `vault:commit` | 非 `unlocked` | 確認組別錯誤為 `RECOVERY_KEY_MISMATCH`；`VAULT_ALREADY_EXISTS`、`SETUP_EXPIRED`、`BUSY`、`IO_ERROR` |
+| `vault:open-existing` | 非 `unlocked` | 成功後狀態為 `locked`。`VAULT_NOT_FOUND`、`VAULT_META_CORRUPT`、`UNSUPPORTED_VERSION`、`BUSY`（舊日記庫尚有未寫入內容） |
+| `session:get-state` | 任何 | `vault-missing` 時會重新檢查磁碟，「重試」按鈕呼叫它即可 |
 | `session:unlock` | `locked` | `WRONG_PASSWORD`；並行呼叫回傳 `BUSY` |
 | `session:lock` | `unlocked` | renderer 會被 reload，Promise 可能不會完成 |
 | `session:change-password` | `unlocked` | `WRONG_PASSWORD`、`WEAK_PASSWORD` |
 | `session:reset-password` | `locked` | `RECOVERY_KEY_MALFORMED`、`RECOVERY_KEY_MISMATCH`、`WEAK_PASSWORD` |
-| `session:flush-complete` | 任何 | 未知的 `requestId` 忽略 |
-| `entries:list` / `get` / `create` / `save` / `delete` | `unlocked` | `LOCKED`、`NOT_FOUND`、`REVISION_CONFLICT`、`DECRYPT_FAILED` |
+| `session:flush-complete` | 任何 | 未知的 `requestId` 忽略。renderer 在解鎖期間必須訂閱 `flush-requested` 並一律回報，否則每次上鎖與關閉都會等滿 3 秒 |
+| `entries:*` 的 `list` / `get` / `create` / `save` / `delete` | `unlocked` | `LOCKED`、`NOT_FOUND`、`REVISION_CONFLICT`、`DECRYPT_FAILED` |
 | `assets:import-image` | `unlocked` | `IMAGE_INVALID`、`IMAGE_TOO_LARGE` |
 | `settings:get` / `update` | 任何 | 未知欄位或選項外的分鐘數回傳 `INVALID_INPUT` |
 | `system:open-external` | `unlocked` | 只允許 `http:`、`https:`、`mailto:` |

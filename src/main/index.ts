@@ -1,21 +1,98 @@
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { app, BrowserWindow, protocol, session } from 'electron';
+import {
+  app,
+  BrowserWindow,
+  clipboard,
+  dialog,
+  ipcMain,
+  Menu,
+  powerMonitor,
+  protocol,
+  screen,
+  session,
+  shell,
+} from 'electron';
 import { ASSET_SCHEME } from '@shared/constants';
-
-// 骨架：只建立安全設定正確的空視窗。業務邏輯由 docs/TASKS.md 的 M1–M5 補上。
+import { AppFailure } from './app-error';
+import { registerIpcHandlers, type IpcHandlerMap } from './ipc/register';
+import { registerAssetProtocol } from './protocol/asset-protocol';
+import { IdleTimer } from './session/idle-timer';
+import { SessionManager } from './session/session-manager';
+import { VaultSetupService } from './session/vault-setup';
+import { SettingsStore, type WindowBounds } from './settings/settings-store';
+import { resolveVaultLocation } from './vault/vault-location';
 
 /** 非 `persist:` 開頭的 partition 完全存在記憶體，Chromium 不會把快取寫進磁碟。 */
 const SESSION_PARTITION = 'nocturne';
+const ALLOWED_EXTERNAL_PROTOCOLS = new Set(['http:', 'https:', 'mailto:']);
 
-// 必須在 app ready 之前註冊；實際的 handler 於 M2 掛在上述 session。
+// 必須在 app ready 之前註冊；實際的 handler 掛在上述記憶體 session。
 protocol.registerSchemesAsPrivileged([
   { scheme: ASSET_SCHEME, privileges: { standard: true, secure: true } },
 ]);
 
-function createMainWindow(): BrowserWindow {
+function configureApplicationMenu(): void {
+  const isDevServer = !app.isPackaged && Boolean(process.env['ELECTRON_RENDERER_URL']);
+  if (isDevServer) return;
+
+  if (process.platform === 'darwin') {
+    const template: Electron.MenuItemConstructorOptions[] = [
+      {
+        label: app.name,
+        submenu: [
+          { role: 'about' },
+          { type: 'separator' },
+          { role: 'hide' },
+          { role: 'hideOthers' },
+          { role: 'unhide' },
+          { type: 'separator' },
+          { role: 'quit' },
+        ],
+      },
+      {
+        label: '編輯',
+        submenu: [
+          { role: 'undo' },
+          { role: 'redo' },
+          { type: 'separator' },
+          { role: 'cut' },
+          { role: 'copy' },
+          { role: 'paste' },
+          { role: 'selectAll' },
+        ],
+      },
+    ];
+    Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+  } else {
+    // Windows / Linux 移除預設選單，避免 Ctrl+R 略過 flush 直接重載 renderer（B4）
+    Menu.setApplicationMenu(null);
+  }
+}
+
+function isBoundsVisible(bounds: WindowBounds): boolean {
+  if (bounds.x === undefined || bounds.y === undefined) return true;
+  const rect = { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height };
+  return screen.getAllDisplays().some((display) => {
+    const area = display.workArea;
+    const overlapX = Math.min(rect.x + rect.width, area.x + area.width) - Math.max(rect.x, area.x);
+    const overlapY = Math.min(rect.y + rect.height, area.y + area.height) - Math.max(rect.y, area.y);
+    return overlapX >= 100 && overlapY >= 100;
+  });
+}
+
+function createMainWindow(
+  memSession: Electron.Session,
+  savedBounds: WindowBounds | undefined,
+): BrowserWindow {
+  const useSaved = savedBounds !== undefined && isBoundsVisible(savedBounds);
+
   const window = new BrowserWindow({
-    width: 1200,
-    height: 800,
+    width: useSaved ? savedBounds.width : 1200,
+    height: useSaved ? savedBounds.height : 800,
+    ...(useSaved && savedBounds.x !== undefined && savedBounds.y !== undefined
+      ? { x: savedBounds.x, y: savedBounds.y }
+      : {}),
     minWidth: 720,
     minHeight: 520,
     show: false,
@@ -24,7 +101,7 @@ function createMainWindow(): BrowserWindow {
     autoHideMenuBar: true,
     webPreferences: {
       preload: fileURLToPath(new URL('../preload/index.cjs', import.meta.url)),
-      session: session.fromPartition(SESSION_PARTITION),
+      session: memSession,
       sandbox: true,
       contextIsolation: true,
       nodeIntegration: false,
@@ -51,15 +128,279 @@ if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   let mainWindow: BrowserWindow | null = null;
+  let settingsStore: SettingsStore | null = null;
+  let vaultSetup: VaultSetupService | null = null;
+  let sessionManager: SessionManager | null = null;
+  let idleTimer: IdleTimer | null = null;
 
   app.on('second-instance', () => {
     if (mainWindow?.isMinimized()) mainWindow.restore();
     mainWindow?.focus();
   });
+
+  // 不在 before-quit 清理（早於視窗 close 會打斷草稿 flush）；改於 close 確認後與 will-quit 兜底（A5）
+  app.on('will-quit', () => {
+    void vaultSetup?.dispose();
+    idleTimer?.stop();
+    sessionManager?.dispose();
+  });
+
   app.on('window-all-closed', () => app.quit());
 
-  void app.whenReady().then(() => {
-    mainWindow = createMainWindow();
+  void app.whenReady().then(async () => {
+    configureApplicationMenu();
+
+    const memSession = session.fromPartition(SESSION_PARTITION);
+
+    settingsStore = new SettingsStore(join(app.getPath('userData'), 'settings.json'));
+    await settingsStore.load();
+
+    vaultSetup = new VaultSetupService({
+      clipboard: {
+        readText: () => clipboard.readText(),
+        writeText: (text) => clipboard.writeText(text),
+        clear: () => clipboard.clear(),
+      },
+    });
+
+    const timer = new IdleTimer({
+      minutes: settingsStore.getAppSettings().autoLockMinutes,
+      onTimeout: () => {
+        void sessionManager?.lock('idle');
+      },
+    });
+    idleTimer = timer;
+
+    const manager = new SessionManager({
+      settingsStore,
+      requestFlush: (request) => {
+        if (mainWindow !== null && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('session:flush-requested', request);
+        }
+      },
+      reloadRenderer: () => {
+        if (mainWindow !== null && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.reload();
+        }
+      },
+      onUnlocked: () => timer.start(),
+      onLocked: () => timer.stop(),
+    });
+    sessionManager = manager;
+    await manager.initialize();
+
+    registerAssetProtocol(memSession, {
+      isUnlocked: () => manager.isUnlocked(),
+      readAsset: (id) => manager.readAsset(id),
+    });
+
+    const activeSettings = settingsStore;
+    const activeSetup = vaultSetup;
+
+    const handlers: IpcHandlerMap = {
+      'vault:choose-directory': async () => {
+        if (!manager.canSetupOrOpenVault()) {
+          throw new AppFailure('BUSY', 'Lock current vault before choosing another directory');
+        }
+        const parent = mainWindow;
+        const result = parent
+          ? await dialog.showOpenDialog(parent, {
+              properties: ['openDirectory', 'createDirectory'],
+            })
+          : await dialog.showOpenDialog({
+              properties: ['openDirectory', 'createDirectory'],
+            });
+        if (result.canceled || result.filePaths.length === 0) {
+          return null;
+        }
+        const resolved = await resolveVaultLocation(result.filePaths[0]!, app.getAppPath());
+        return activeSetup.registerSelection(resolved);
+      },
+      'vault:prepare': async (input) => {
+        if (!manager.canSetupOrOpenVault()) {
+          throw new AppFailure('BUSY', 'Vault setup is not allowed while unlocked');
+        }
+        await manager.assertCanSwitchVault();
+        return activeSetup.prepare(input);
+      },
+      'vault:copy-recovery-key': async ({ setupId }) => {
+        if (!manager.canSetupOrOpenVault()) {
+          throw new AppFailure('BUSY', 'Vault setup is not allowed while unlocked');
+        }
+        await activeSetup.copyRecoveryKey(setupId);
+      },
+      'vault:commit': async (input) => {
+        if (!manager.canSetupOrOpenVault()) {
+          throw new AppFailure('BUSY', 'Vault setup is not allowed while unlocked');
+        }
+        await manager.assertCanSwitchVault();
+        const committed = await activeSetup.commit(input);
+        return manager.enterUnlockedAfterCommit(committed.vaultPath, committed.dek);
+      },
+      'vault:open-existing': async ({ selectionId }) => {
+        if (!manager.canSetupOrOpenVault()) {
+          throw new AppFailure('BUSY', 'Lock current vault before opening another');
+        }
+        const selection = activeSetup.consumeSelection(selectionId);
+        return manager.openExisting(selection.vaultPath);
+      },
+
+      'session:get-state': () => manager.refreshState(),
+      'session:unlock': ({ password }) => manager.unlock(password),
+      'session:lock': () => manager.lock('manual'),
+      'session:change-password': (input) => manager.changePassword(input),
+      'session:reset-password': (input) => manager.resetPassword(input),
+      'session:flush-complete': ({ requestId }) => {
+        manager.flushComplete(requestId);
+      },
+
+      'entries:list': () => manager.listEntries(),
+      'entries:get': ({ id }) => manager.getEntry(id),
+      'entries:create': (input) => manager.createEntry(input),
+      'entries:save': (input) => manager.saveEntry(input),
+      'entries:delete': ({ id }) => manager.deleteEntry(id),
+
+      'assets:import-image': (input) => manager.importImage(input),
+
+      'settings:get': () => activeSettings.getAppSettings(),
+      'settings:update': async (patch) => {
+        const updated = await activeSettings.updateAppSettings(patch);
+        if (patch.autoLockMinutes !== undefined) {
+          timer.setMinutes(updated.autoLockMinutes);
+        }
+        return updated;
+      },
+
+      'system:open-external': async ({ url }) => {
+        if (!manager.isUnlocked()) {
+          throw new AppFailure('LOCKED', 'Vault is locked');
+        }
+        let parsed: URL;
+        try {
+          parsed = new URL(url);
+        } catch {
+          throw new AppFailure('INVALID_INPUT', 'Invalid URL');
+        }
+        if (!ALLOWED_EXTERNAL_PROTOCOLS.has(parsed.protocol)) {
+          throw new AppFailure('INVALID_INPUT', 'URL protocol is not allowed');
+        }
+        await shell.openExternal(parsed.toString());
+      },
+    };
+
+    registerIpcHandlers(ipcMain, handlers, () => mainWindow);
+
+    mainWindow = createMainWindow(memSession, activeSettings.getWindowBounds());
+
+    // 活動事件更新閒置時間戳（高頻事件維持 O(1)）
+    mainWindow.webContents.on('input-event', () => {
+      timer.activity();
+    });
+
+    // 主行程直接攔截 Ctrl+L / Cmd+L，即使 renderer 停止回應仍能上鎖
+    mainWindow.webContents.on('before-input-event', (event, input) => {
+      if (input.type !== 'keyDown' || input.isAutoRepeat) return;
+      const isLockShortcut =
+        process.platform === 'darwin'
+          ? input.meta && !input.control && !input.alt && !input.shift
+          : input.control && !input.meta && !input.alt && !input.shift;
+      if (isLockShortcut && input.key.toLowerCase() === 'l') {
+        event.preventDefault();
+        void manager.lock('manual');
+      }
+    });
+
+    // 系統睡眠恢復後立即檢查閒置期限
+    powerMonitor.on('resume', () => {
+      timer.check();
+    });
+
+    // 視窗位置與大小變更時節流儲存
+    let boundsSaveTimer: ReturnType<typeof setTimeout> | null = null;
+    const scheduleSaveBounds = (): void => {
+      if (boundsSaveTimer !== null) clearTimeout(boundsSaveTimer);
+      boundsSaveTimer = setTimeout(() => {
+        boundsSaveTimer = null;
+        if (mainWindow === null || mainWindow.isDestroyed() || mainWindow.isMinimized()) return;
+        const b = mainWindow.getBounds();
+        void activeSettings.setWindowBounds({ x: b.x, y: b.y, width: b.width, height: b.height });
+      }, 500);
+      boundsSaveTimer.unref?.();
+    };
+    mainWindow.on('resize', scheduleSaveBounds);
+    mainWindow.on('move', scheduleSaveBounds);
+
+    // 視窗關閉前 flush 草稿、等待非同步剪貼簿清除與檢查待寫密文佇列，避免無限 close 迴圈
+    let isClosingConfirmed = false;
+    let closeInProgress = false;
+
+    mainWindow.on('close', (event) => {
+      if (isClosingConfirmed) return;
+      if (boundsSaveTimer !== null) {
+        clearTimeout(boundsSaveTimer);
+        boundsSaveTimer = null;
+      }
+
+      const needsAsyncClose =
+        manager.isUnlocked() || manager.hasPendingWrites() || activeSetup.hasPendingClipboardClear();
+      if (!needsAsyncClose) {
+        void activeSetup.dispose();
+        timer.stop();
+        manager.dispose();
+        return;
+      }
+
+      event.preventDefault();
+      if (closeInProgress) return;
+      closeInProgress = true;
+
+      void (async () => {
+        try {
+          if (manager.isUnlocked()) {
+            await manager.flushForQuit();
+          }
+          if (manager.hasPendingWrites()) {
+            await manager.flushPendingWrites();
+          }
+          if (manager.hasPendingWrites() && mainWindow !== null && !mainWindow.isDestroyed()) {
+            const response = await dialog.showMessageBox(mainWindow, {
+              type: 'warning',
+              buttons: ['繼續等待', '放棄未寫入的內容並離開'],
+              defaultId: 0,
+              cancelId: 0,
+              message: '尚有內容未能寫入磁碟',
+              detail:
+                '目前仍有日記變更等待寫入磁碟。你可以繼續等待磁碟恢復，或放棄這些尚未寫入的內容並離開。',
+            });
+            if (response.response === 0) {
+              closeInProgress = false;
+              return;
+            }
+          }
+          await activeSetup.dispose();
+          timer.stop();
+          manager.dispose();
+          isClosingConfirmed = true;
+          if (mainWindow !== null && !mainWindow.isDestroyed()) {
+            mainWindow.close();
+          }
+        } catch {
+          // 發生未預期錯誤且仍有待寫密文時，不得靜默放棄並關閉視窗（A6）
+          if (manager.hasPendingWrites()) {
+            closeInProgress = false;
+            return;
+          }
+          await activeSetup.dispose().catch(() => undefined);
+          timer.stop();
+          manager.dispose();
+          isClosingConfirmed = true;
+          if (mainWindow !== null && !mainWindow.isDestroyed()) {
+            mainWindow.close();
+          }
+        }
+      })();
+    });
+
     mainWindow.on('closed', () => {
       mainWindow = null;
     });
