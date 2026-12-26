@@ -17,6 +17,43 @@ body {
   font-family: var(--font-ui);
   font-size: var(--text-md);
   line-height: var(--leading-ui);
+  /* 中英文之間自動留白，只影響顯示，不改動內容 */
+  text-autospace: normal;
+  transition: background-color var(--duration-base) var(--ease), color var(--duration-base) var(--ease);
+}
+
+/* 細捲軸，不顯示上下箭頭（標準的 scrollbar-width 在 Windows 會帶出箭頭） */
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+::-webkit-scrollbar-button,
+::-webkit-scrollbar-corner {
+  display: none;
+}
+
+::-webkit-scrollbar-thumb {
+  border: 3px solid transparent;
+  border-radius: 5px;
+  background: var(--color-border-strong) content-box;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  border-width: 2px;
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes rise-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
 }
 
 :focus-visible {
@@ -26,16 +63,4 @@ body {
 
 ::selection {
   background: var(--color-selection);
-}
-
-.placeholder {
-  display: grid;
-  height: 100%;
-  place-items: center;
-}
-
-.placeholder h1 {
-  color: var(--color-text-secondary);
-  font-size: var(--text-title);
-  font-weight: 400;
 }

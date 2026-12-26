@@ -1,13 +1,22 @@
 import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { EmailRecoveryStatus } from '@shared/email-recovery';
 import type { NocturneApi } from '@shared/ipc';
 import { ERROR_CODES, err, ok, type Result } from '@shared/result';
-import type { SessionState } from '@shared/session';
+import { DEFAULT_APP_SETTINGS, type SessionState } from '@shared/session';
 import { App } from '@renderer/App';
 import { ERROR_MESSAGES } from '@renderer/lib/error-messages';
 import { useJournalStore } from '@renderer/state/journal-store';
 import { useSessionStore } from '@renderer/state/session-store';
+
+const EMAIL_RECOVERY_DISABLED: EmailRecoveryStatus = {
+  state: 'disabled',
+  protectionAvailable: true,
+  maskedEmail: null,
+  codeExpiresInSeconds: null,
+  resendInSeconds: 0,
+};
 
 function createMockNocturne(initialState: SessionState): NocturneApi {
   let state = initialState;
@@ -44,29 +53,32 @@ function createMockNocturne(initialState: SessionState): NocturneApi {
       flushComplete: vi.fn(async () => ok(undefined)),
     },
     entries: {
-      list: vi.fn(async () => ok({ entries: [], unreadableCount: 0 })),
+      list: vi.fn(async () => ok({ entries: [], unreadableCount: 0, pendingEntryIds: [] })),
       get: vi.fn(async () => err('NOT_FOUND', 'not found')),
       create: vi.fn(async () => err('LOCKED', 'locked')),
       save: vi.fn(async () => err('LOCKED', 'locked')),
       delete: vi.fn(async () => ok(undefined)),
+      search: vi.fn(async () => ok({ total: 0, hits: [] })),
+      onPendingWritesChanged: vi.fn(() => () => {}),
+    },
+    emailRecovery: {
+      getStatus: vi.fn(async () => ok(EMAIL_RECOVERY_DISABLED)),
+      sendTest: vi.fn(async () => ok(undefined)),
+      enable: vi.fn(async () => err('INTERNAL', '')),
+      disable: vi.fn(async () => err('INTERNAL', '')),
+      requestCode: vi.fn(async () => err('INTERNAL', '')),
+      resetPassword: vi.fn(async () => err('INTERNAL', '')),
     },
     assets: {
       importImage: vi.fn(async () => err('LOCKED', 'locked')),
     },
     settings: {
-      get: vi.fn(async () =>
-        ok({ autoLockMinutes: 30, sidebarOpen: true, sidebarView: 'timeline' as const }),
-      ),
-      update: vi.fn(async (patch) =>
-        ok({
-          autoLockMinutes: patch.autoLockMinutes ?? 30,
-          sidebarOpen: patch.sidebarOpen ?? true,
-          sidebarView: patch.sidebarView ?? 'timeline',
-        }),
-      ),
+      get: vi.fn(async () => ok(DEFAULT_APP_SETTINGS)),
+      update: vi.fn(async (patch) => ok({ ...DEFAULT_APP_SETTINGS, ...patch })),
     },
     system: {
       openExternal: vi.fn(async () => ok(undefined)),
+      copyVaultPath: vi.fn(async () => ok(undefined)),
     },
   };
 }
@@ -198,8 +210,77 @@ describe('M3 畫面狀態切換、錯誤文案與建立流程', () => {
     await user.type(screen.getByLabelText('第 2 組'), 'BBBB');
     await user.click(screen.getByRole('button', { name: '建立日記庫' }));
 
+    // 第 5 步（選填）：可直接跳過 Gmail 重設；此時主行程已解鎖，必須回報 flush
+    expect(await screen.findByText('日記庫已建立')).toBeTruthy();
+    expect(api.session.onFlushRequested).toHaveBeenCalledTimes(1);
+    expect(screen.getAllByText(/日記與金鑰都不會寄出/)).toHaveLength(1);
+    expect(await screen.findByText(/就有機會繞過主密碼/)).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: '先跳過' }));
+
     await waitFor(() => {
       expect(screen.getByLabelText('篇名')).toBeTruthy();
     });
+  });
+
+  it('Gmail 重設：寄送後輸入驗證碼與新密碼；作廢後回到寄送畫面並保留冷卻', async () => {
+    const enabled: EmailRecoveryStatus = {
+      ...EMAIL_RECOVERY_DISABLED,
+      state: 'enabled',
+      maskedEmail: 'n***@gmail.com',
+    };
+    const api = createMockNocturne({ status: 'locked', vaultPath: 'C:/v', reason: 'startup' });
+    let current = enabled;
+    api.emailRecovery.getStatus = vi.fn(async () => ok(current));
+    api.emailRecovery.requestCode = vi.fn(async () => {
+      current = { ...enabled, codeExpiresInSeconds: 600, resendInSeconds: 60 };
+      return ok(current);
+    });
+    api.emailRecovery.resetPassword = vi
+      .fn()
+      .mockResolvedValueOnce(err('OTP_INCORRECT', ''))
+      .mockImplementationOnce(async () => {
+        current = { ...enabled, resendInSeconds: 40 };
+        return err('OTP_LOCKED', '');
+      });
+    Object.defineProperty(window, 'nocturne', { value: api, configurable: true });
+    render(<App />);
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByRole('button', { name: '忘記密碼' }));
+    await user.click(await screen.findByRole('button', { name: '寄送驗證碼' }));
+    const code = await screen.findByLabelText('6 位數驗證碼');
+    expect(screen.getByRole('button', { name: /秒後可重新寄送/ })).toHaveProperty('disabled', true);
+    await user.type(code, '123 456');
+    await user.type(screen.getByLabelText('新主密碼'), 'brand-new-pass');
+    await user.type(screen.getByLabelText('再次輸入新主密碼'), 'brand-new-pass');
+    await user.click(screen.getByRole('button', { name: '重設密碼並解鎖' }));
+    expect(api.emailRecovery.resetPassword).toHaveBeenCalledWith({
+      code: '123456',
+      newPassword: 'brand-new-pass',
+    });
+    expect((await screen.findByRole('alert')).textContent).toContain('驗證碼不正確');
+    expect(screen.getByLabelText('新主密碼')).toHaveProperty('value', 'brand-new-pass');
+
+    await user.click(screen.getByRole('button', { name: '重設密碼並解鎖' }));
+    expect((await screen.findByRole('alert')).textContent).toContain('作廢');
+    expect(screen.queryByLabelText('6 位數驗證碼')).toBeNull();
+    expect(screen.getByRole('button', { name: /秒後可重新寄送/ })).toHaveProperty('disabled', true);
+
+    await user.click(screen.getByRole('radio', { name: '離線恢復金鑰' }));
+    expect(screen.getByRole('textbox', { name: '離線恢復金鑰' })).toBeTruthy();
+  });
+
+  it.each([
+    ['disabled', false],
+    ['unusable', true],
+  ] as const)('Gmail 狀態為 %s 時直接提供離線恢復金鑰', async (state, explained) => {
+    const api = createMockNocturne({ status: 'locked', vaultPath: 'C:/v', reason: 'startup' });
+    api.emailRecovery.getStatus = vi.fn(async () => ok({ ...EMAIL_RECOVERY_DISABLED, state }));
+    Object.defineProperty(window, 'nocturne', { value: api, configurable: true });
+    render(<App />);
+    await userEvent.setup().click(await screen.findByRole('button', { name: '忘記密碼' }));
+    expect(await screen.findByLabelText('離線恢復金鑰')).toBeTruthy();
+    expect(screen.queryByRole('radio')).toBeNull();
+    expect(screen.queryByText(/這台電腦解不開/) !== null).toBe(explained);
   });
 });

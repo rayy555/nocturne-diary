@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { AppSettings, SessionState } from '@shared/session';
+import { DEFAULT_APP_SETTINGS, type AppSettings, type SessionState } from '@shared/session';
 import type { VaultSelection } from '@shared/vault';
 
 export type ScreenOverride = null | 'create-vault' | 'reset-password';
@@ -20,11 +20,13 @@ interface SessionStoreState {
   updateSettings(patch: Partial<AppSettings>): Promise<AppSettings | null>;
 }
 
+let updateSeq = 0;
+
 /**
  * 僅存放非敏感的 session 與設定狀態。
  * 密碼與恢復金鑰絕對不得進入此 store。
  */
-export const useSessionStore = create<SessionStoreState>((set) => ({
+export const useSessionStore = create<SessionStoreState>((set, get) => ({
   session: null,
   settings: null,
   bootstrapping: true,
@@ -41,7 +43,7 @@ export const useSessionStore = create<SessionStoreState>((set) => ({
       session: stateRes.ok ? stateRes.value : { status: 'no-vault' },
       settings: settingsRes.ok
         ? settingsRes.value
-        : { autoLockMinutes: 30, sidebarOpen: true, sidebarView: 'timeline' },
+        : DEFAULT_APP_SETTINGS,
       bootstrapping: false,
       screenOverride: null,
       pendingSelection: null,
@@ -74,11 +76,15 @@ export const useSessionStore = create<SessionStoreState>((set) => ({
   },
 
   async updateSettings(patch) {
+    // 立即套用，不等磁碟：連續操作（收合後馬上 Ctrl+K）才不會讀到舊狀態
+    const seq = (updateSeq += 1);
+    const current = get().settings;
+    if (current !== null) set({ settings: { ...current, ...patch } });
+
     const res = await window.nocturne.settings.update(patch);
-    if (res.ok) {
-      set({ settings: res.value });
-      return res.value;
-    }
-    return null;
+    // 失敗時以主行程實際採用的值為準；較早的回應不得蓋掉較新的操作
+    const latest = res.ok ? res : await window.nocturne.settings.get();
+    if (latest.ok && seq === updateSeq) set({ settings: latest.value });
+    return res.ok ? res.value : null;
   },
 }));

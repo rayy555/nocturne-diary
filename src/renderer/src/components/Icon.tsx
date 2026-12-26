@@ -17,7 +17,10 @@ export type IconName =
   | 'more'
   | 'trash'
   | 'chevronLeft'
-  | 'chevronRight';
+  | 'chevronRight'
+  | 'search'
+  | 'moon'
+  | 'image';
 
 interface IconProps extends SVGProps<SVGSVGElement> {
   name: IconName;
@@ -125,6 +128,20 @@ export function Icon({ name, size = 16, ...rest }: IconProps) {
           <path d="M3 6h18" />
           <path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2" />
           <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+        </>
+      )}
+      {name === 'search' && (
+        <>
+          <circle cx="11" cy="11" r="7" />
+          <path d="M20 20l-3.8-3.8" />
+        </>
+      )}
+      {name === 'moon' && <path d="M20 14.5A8.5 8.5 0 1 1 9.5 4a6.8 6.8 0 0 0 10.5 10.5z" />}
+      {name === 'image' && (
+        <>
+          <rect x="3" y="4" width="18" height="16" rx="2.5" />
+          <circle cx="8.5" cy="9.5" r="1.5" />
+          <path d="M21 16l-5-5L6 20" />
         </>
       )}
       {name === 'chevronLeft' && <path d="M15 18l-6-6 6-6" />}

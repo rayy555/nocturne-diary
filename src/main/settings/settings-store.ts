@@ -2,8 +2,14 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, readFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { z } from 'zod';
-import { AUTO_LOCK_MINUTES_DEFAULT, AUTO_LOCK_MINUTES_OPTIONS } from '@shared/constants';
-import type { AppSettings, SidebarView } from '@shared/session';
+import { AUTO_LOCK_MINUTES_OPTIONS } from '@shared/constants';
+import {
+  DEFAULT_APP_SETTINGS,
+  FONT_FAMILIES,
+  FONT_SIZES,
+  THEMES,
+  type AppSettings,
+} from '@shared/session';
 import { AppFailure } from '../app-error';
 import { atomicWrite } from '../vault/atomic-write';
 
@@ -24,12 +30,9 @@ export interface WindowBounds {
   height: number;
 }
 
-interface StoredSettings {
+interface StoredSettings extends AppSettings {
   vaultPath: string | null;
   deviceId: string;
-  autoLockMinutes: number;
-  sidebarOpen: boolean;
-  sidebarView: SidebarView;
   windowBounds?: WindowBounds;
 }
 
@@ -46,6 +49,10 @@ const storedSettingsSchema = z.strictObject({
   autoLockMinutes: z.number().int().refine((n) => ALLOWED_LOCK_MINUTES.has(n)),
   sidebarOpen: z.boolean(),
   sidebarView: z.enum(['timeline', 'calendar']),
+  // v1 的設定檔沒有外觀欄位；必須補預設值，否則整份設定（含 Vault 路徑）會被視為無效而重設。
+  theme: z.enum(THEMES).default(DEFAULT_APP_SETTINGS.theme),
+  fontFamily: z.enum(FONT_FAMILIES).default(DEFAULT_APP_SETTINGS.fontFamily),
+  fontSize: z.enum(FONT_SIZES).default(DEFAULT_APP_SETTINGS.fontSize),
   windowBounds: windowBoundsSchema.optional(),
 });
 
@@ -53,9 +60,7 @@ function createDefaultSettings(): StoredSettings {
   return {
     vaultPath: null,
     deviceId: randomUUID(),
-    autoLockMinutes: AUTO_LOCK_MINUTES_DEFAULT,
-    sidebarOpen: true,
-    sidebarView: 'timeline',
+    ...DEFAULT_APP_SETTINGS,
   };
 }
 
@@ -134,11 +139,8 @@ export class SettingsStore {
   }
 
   getAppSettings(): AppSettings {
-    return {
-      autoLockMinutes: this.data.autoLockMinutes,
-      sidebarOpen: this.data.sidebarOpen,
-      sidebarView: this.data.sidebarView,
-    };
+    const { autoLockMinutes, sidebarOpen, sidebarView, theme, fontFamily, fontSize } = this.data;
+    return { autoLockMinutes, sidebarOpen, sidebarView, theme, fontFamily, fontSize };
   }
 
   async updateAppSettings(patch: Partial<AppSettings>): Promise<AppSettings> {
@@ -154,6 +156,9 @@ export class SettingsStore {
       ...(patch.autoLockMinutes !== undefined ? { autoLockMinutes: patch.autoLockMinutes } : {}),
       ...(patch.sidebarOpen !== undefined ? { sidebarOpen: patch.sidebarOpen } : {}),
       ...(patch.sidebarView !== undefined ? { sidebarView: patch.sidebarView } : {}),
+      ...(patch.theme !== undefined ? { theme: patch.theme } : {}),
+      ...(patch.fontFamily !== undefined ? { fontFamily: patch.fontFamily } : {}),
+      ...(patch.fontSize !== undefined ? { fontSize: patch.fontSize } : {}),
     };
     await this.persist();
     return this.getAppSettings();

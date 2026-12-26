@@ -79,10 +79,14 @@ async function hasVaultMeta(dir: string): Promise<boolean> {
 /**
  * 依 CRYPTO_STORAGE §2 規則檢查並決定實際的 Vault 路徑與狀態。
  * 先透過 fs.realpath 解析，避免經由 symlink / junction 繞過禁用檢查。
+ *
+ * installDir 為打包後執行檔所在的資料夾：不得在其中建立新的 Vault，免得日記與程式檔混在一起；
+ * 既有的 Vault 仍可開啟，不能把使用者擋在自己的日記外面。
  */
 export async function resolveVaultLocation(
   selectedDir: string,
   appPath: string,
+  installDir: string | null = null,
 ): Promise<ResolvedVaultLocation> {
   let resolvedDir: string;
   try {
@@ -100,6 +104,13 @@ export async function resolveVaultLocation(
 
   if (await hasVaultMeta(resolvedDir)) {
     return { vaultPath: resolvedDir, kind: 'existing' };
+  }
+
+  if (installDir !== null) {
+    const resolvedInstallDir = await realpath(installDir).catch(() => resolve(installDir));
+    if (isSameOrInside(resolvedDir, resolvedInstallDir)) {
+      throw new AppFailure('VAULT_PATH_FORBIDDEN', 'Cannot create a vault inside the install directory');
+    }
   }
 
   const entries = await readdir(resolvedDir);

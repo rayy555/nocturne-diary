@@ -54,7 +54,8 @@ function installFakeVault(initial: StoredDoc[]) {
         },
       },
       entries: {
-        list: async () => ok({ entries: [...docs.values()].map(summary), unreadableCount: 0 }),
+        onPendingWritesChanged: () => () => {},
+        list: async () => ok({ entries: [...docs.values()].map(summary), unreadableCount: 0, pendingEntryIds: [] }),
         get: async (id: string) => {
           await tick();
           const d = docs.get(id);

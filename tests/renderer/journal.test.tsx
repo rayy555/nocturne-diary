@@ -40,7 +40,8 @@ function mockNocturne(entriesOverrides: Record<string, unknown> = {}) {
       openExternal: vi.fn(async () => ok(undefined)),
     },
     entries: {
-      list: vi.fn(async () => ok({ entries: [], unreadableCount: 0 })),
+      onPendingWritesChanged: vi.fn(() => () => {}),
+      list: vi.fn(async () => ok({ entries: [], unreadableCount: 0, pendingEntryIds: [] })),
       get: vi.fn(async () => err('NOT_FOUND', '')),
       create: vi.fn(),
       save: vi.fn(),
@@ -70,7 +71,7 @@ describe('Journal 元件回歸測試（A2、A4、B4、B5、B6）', () => {
     'A2：儲存失敗（%s）時 Ctrl+N 不得丟棄未存內容',
     async (code) => {
       mockNocturne({
-        list: async () => ok({ entries: [makeSummary(ENTRY_A, 1, '舊')], unreadableCount: 0 }),
+        list: async () => ok({ entries: [makeSummary(ENTRY_A, 1, '舊')], unreadableCount: 0, pendingEntryIds: [] }),
         get: async () => ok({ ...makeSummary(ENTRY_A, 1, '舊'), body: '' }),
         save: vi.fn(async () => err(code, '')),
       });
@@ -110,7 +111,7 @@ describe('Journal 元件回歸測試（A2、A4、B4、B5、B6）', () => {
     });
     mockNocturne({
       create,
-      list: async () => ok({ entries: [makeSummary(ENTRY_A, 1)], unreadableCount: 0 }),
+      list: async () => ok({ entries: [makeSummary(ENTRY_A, 1)], unreadableCount: 0, pendingEntryIds: [] }),
       get: async () => ok({ ...makeSummary(ENTRY_A, 1), body: '' }),
       save: async () => err('REVISION_CONFLICT', 'conflict'),
     });
@@ -134,7 +135,7 @@ describe('Journal 元件回歸測試（A2、A4、B4、B5、B6）', () => {
     const list = vi
       .fn()
       .mockResolvedValueOnce(err('IO_ERROR', 'io'))
-      .mockResolvedValueOnce(ok({ entries: [], unreadableCount: 0 }));
+      .mockResolvedValueOnce(ok({ entries: [], unreadableCount: 0, pendingEntryIds: [] }));
     mockNocturne({ list });
 
     render(<Journal vaultPath="C:/vault" />);

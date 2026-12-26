@@ -2,14 +2,12 @@ import { useMemo, useState } from 'react';
 import type { EntryId, EntrySummary, LocalDate } from '@shared/entry';
 import { Button } from '../components/Button';
 import { Icon } from '../components/Icon';
-import {
-  formatEntryTime,
-  getEntryDisplayTitle,
-  getTodayLocalDate,
-  parseLocalDateParts,
-} from '../lib/dates';
+import { getTodayLocalDate, getWeekdayName, parseLocalDateParts } from '../lib/dates';
 import { buildCalendarMonthGrid, shiftYearMonth } from './calendar-grid';
+import { EntryRow } from './EntryRow';
 
+/** 一天最多顯示幾個圓點；更多篇仍顯示這個數目。 */
+const MAX_DOTS = 3;
 const WEEKDAY_HEADERS = ['日', '一', '二', '三', '四', '五', '六'] as const;
 
 interface CalendarProps {
@@ -33,12 +31,12 @@ export function Calendar({
   const [viewMonth, setViewMonth] = useState({ year: todayParts.year, month: todayParts.month });
   const [selectedDate, setSelectedDate] = useState<LocalDate>(today);
 
-  const datesWithEntries = useMemo(() => {
-    const set = new Set<LocalDate>();
+  const { entryCounts, datesWithEntries } = useMemo(() => {
+    const counts = new Map<LocalDate, number>();
     for (const entry of entries) {
-      set.add(entry.localDate);
+      counts.set(entry.localDate, (counts.get(entry.localDate) ?? 0) + 1);
     }
-    return set;
+    return { entryCounts: counts, datesWithEntries: new Set(counts.keys()) };
   }, [entries]);
 
   const cells = useMemo(
@@ -131,8 +129,17 @@ export function Calendar({
                 }
               }}
             >
-              <span>{cell.day}</span>
-              {cell.hasEntries && <span className="calendar-cell__dot" aria-hidden="true" />}
+              <span className="calendar-cell__day">{cell.day}</span>
+              {cell.hasEntries && (
+                <span className="calendar-cell__dots" aria-hidden="true">
+                  {Array.from(
+                    { length: Math.min(MAX_DOTS, entryCounts.get(cell.localDate) ?? 0) },
+                    (_, i) => (
+                      <span key={i} className="calendar-cell__dot" />
+                    ),
+                  )}
+                </span>
+              )}
             </button>
           );
         })}
@@ -142,6 +149,7 @@ export function Calendar({
         <div className="calendar-day-section__header">
           <span className="calendar-day-section__label">
             {selectedParts.month} 月 {selectedParts.day} 日
+            <span className="timeline-group__weekday">{getWeekdayName(selectedDate)}</span>
           </span>
           {!isSelectedFuture && (
             <Button
@@ -160,24 +168,15 @@ export function Calendar({
           </p>
         ) : (
           <div className="timeline-group__items" role="list" aria-label="當日日記">
-            {dayEntries.map((entry) => {
-              const selected = entry.id === activeEntryId;
-              return (
-                <div key={entry.id} role="listitem">
-                  <button
-                    type="button"
-                    className={`timeline-item${selected ? ' timeline-item--active' : ''}`}
-                    aria-current={selected ? 'true' : undefined}
-                    onClick={() => onSelectEntry(entry.id)}
-                  >
-                    <span className="timeline-item__time">
-                      {formatEntryTime(entry.createdAt, entry.tzOffsetMinutes)}
-                    </span>
-                    <span className="timeline-item__title">{getEntryDisplayTitle(entry)}</span>
-                  </button>
-                </div>
-              );
-            })}
+            {dayEntries.map((entry) => (
+              <div key={entry.id} role="listitem">
+                <EntryRow
+                  entry={entry}
+                  selected={entry.id === activeEntryId}
+                  onSelect={onSelectEntry}
+                />
+              </div>
+            ))}
           </div>
         )}
       </div>

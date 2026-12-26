@@ -70,6 +70,8 @@ export interface EntryList {
   entries: EntrySummary[];
   /** 無法解密或格式不符的檔案數；大於 0 時 UI 必須提示，且不得自動刪除任何檔案。 */
   unreadableCount: number;
+  /** 仍在等待寫入磁碟的日記；上鎖不會清掉待寫佇列，重新解鎖後要能接續提示。 */
+  pendingEntryIds: EntryId[];
 }
 
 /** 加密圖片 payload 的 JSON 表頭（schema 1），其後緊接 WebP 位元組。 */
@@ -93,4 +95,23 @@ export interface ImportedImage {
   id: AssetId;
   /** `nocturne-asset://image/<id>`，直接寫入 Markdown。 */
   url: string;
+}
+
+/** `[起點, 終點)`，以 UTF-16 code unit 計，可直接用於 `String.slice`。 */
+export type TextRange = readonly [start: number, end: number];
+
+export interface EntrySearchHit {
+  id: EntryId;
+  title: string;
+  titleRanges: TextRange[];
+  /** 第一個內文符合處附近的純文字；只有篇名符合時為內文開頭。 */
+  snippet: string;
+  snippetRanges: TextRange[];
+}
+
+export interface EntrySearchResult {
+  /** 符合的總篇數，可能大於 `hits.length`。 */
+  total: number;
+  /** 依 localDate、createdAt 新到舊排序，最多 SEARCH_MAX_HITS 筆。 */
+  hits: EntrySearchHit[];
 }

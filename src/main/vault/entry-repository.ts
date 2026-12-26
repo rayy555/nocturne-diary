@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { BODY_MAX_LENGTH, TITLE_MAX_LENGTH } from '@shared/constants';
+import { BODY_MAX_LENGTH, SEARCH_MAX_HITS, TITLE_MAX_LENGTH } from '@shared/constants';
 import type {
   AssetId,
   CreateEntryInput,
@@ -8,6 +8,8 @@ import type {
   EntryId,
   EntryList,
   EntryPayload,
+  EntrySearchHit,
+  EntrySearchResult,
   EntrySummary,
   LocalDate,
   SaveEntryInput,
@@ -16,6 +18,12 @@ import type {
 import { extractAssetIds, toExcerpt } from '@shared/markdown-text';
 import { AppFailure } from '../app-error';
 import { openEnvelope, sealEnvelope } from '../crypto/envelope';
+import {
+  buildSearchDocument,
+  matchDocument,
+  parseSearchTerms,
+  type SearchDocument,
+} from '../search/entry-search';
 import type { AssetRepository } from './asset-repository';
 import type { VaultFiles } from './vault-files';
 
@@ -84,6 +92,8 @@ interface IndexedEntry {
   assetIds: Set<AssetId>;
   /** 保留 v2 未知頂層欄位（不含 title/body），讓磁碟暫時拔除時仍可組出完整密文進入佇列（A1）。 */
   unknownFields: Record<string, unknown>;
+  /** 只在記憶體；dispose 時隨索引一併捨棄。 */
+  search: SearchDocument;
 }
 
 function formatLocalDate(date: Date): LocalDate {
@@ -203,12 +213,7 @@ export class EntryRepository {
           if (payload.deletedAt !== null) {
             continue;
           }
-          const assetIds = new Set(extractAssetIds(payload.body));
-          this.index.set(id, {
-            summary: toSummary(payload, assetIds),
-            assetIds,
-            unknownFields: extractUnknownFields(payload),
-          });
+          this.indexPayload(payload);
         } catch {
           this.unreadableCount += 1;
         }
@@ -233,6 +238,41 @@ export class EntryRepository {
     return {
       entries,
       unreadableCount: this.unreadableCount,
+      pendingEntryIds: this.vaultFiles.getPendingEntryIds(),
+    };
+  }
+
+  /** 每次寫入都經由此處，搜尋索引因此永遠與摘要同步。 */
+  private indexPayload(payload: EntryPayload | StoredEntryPayload): EntrySummary {
+    const assetIds = new Set(extractAssetIds(payload.body));
+    const summary = toSummary(payload, assetIds);
+    this.index.set(payload.id, {
+      summary,
+      assetIds,
+      unknownFields: extractUnknownFields(payload as StoredEntryPayload),
+      search: buildSearchDocument(payload.title, payload.body),
+    });
+    return summary;
+  }
+
+  search(query: string): EntrySearchResult {
+    this.requireDek();
+    const terms = parseSearchTerms(query);
+    if (terms.length === 0) return { total: 0, hits: [] };
+
+    const matched: Array<{ summary: EntrySummary; hit: EntrySearchHit }> = [];
+    for (const { summary, search } of this.index.values()) {
+      const match = matchDocument(search, terms);
+      if (match !== null) matched.push({ summary, hit: { id: summary.id, ...match } });
+    }
+    matched.sort(({ summary: a }, { summary: b }) => {
+      if (a.localDate !== b.localDate) return a.localDate > b.localDate ? -1 : 1;
+      if (a.createdAt !== b.createdAt) return a.createdAt > b.createdAt ? -1 : 1;
+      return a.id < b.id ? -1 : 1;
+    });
+    return {
+      total: matched.length,
+      hits: matched.slice(0, SEARCH_MAX_HITS).map(({ hit }) => hit),
     };
   }
 
@@ -278,9 +318,7 @@ export class EntryRepository {
     const encrypted = sealEnvelope({ kind: 'entry', id, dek, plaintext });
     const durability = await this.vaultFiles.writeEntry(id, encrypted);
 
-    const assetIds = new Set(extractAssetIds(payload.body));
-    const summary = toSummary(payload, assetIds);
-    this.index.set(id, { summary, assetIds, unknownFields: {} });
+    const summary = this.indexPayload(payload);
 
     return { entry: { ...summary }, durability };
   }
@@ -346,13 +384,7 @@ export class EntryRepository {
       const encrypted = sealEnvelope({ kind: 'entry', id: input.id, dek, plaintext });
       const durability = await this.vaultFiles.writeEntry(input.id, encrypted);
 
-      const assetIds = new Set(extractAssetIds(nextPayload.body));
-      const summary = toSummary(nextPayload, assetIds);
-      this.index.set(input.id, {
-        summary,
-        assetIds,
-        unknownFields: extractUnknownFields(nextPayload),
-      });
+      const summary = this.indexPayload(nextPayload);
 
       return { entry: { ...summary }, durability };
     });

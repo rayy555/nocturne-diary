@@ -1,16 +1,20 @@
-# Nocturne 產品規格（MVP）
+# Nocturne 產品規格（v2.0.0）
 
 ## 1. 定位與範圍
 
 睡前打開、寫幾行、關掉。介面不催促、不統計、不推播。
 
-| MVP 納入 | v2 以後（不實作，也不放「即將推出」的入口） |
+| 已納入 | 以後再說（不實作，也不放「即將推出」的入口） |
 | --- | --- |
-| 建立與開啟 Vault、離線恢復金鑰 | 同步引擎（Git、私有雲、自架） |
-| 解鎖、閒置與手動上鎖、改密碼、以恢復金鑰重設 | 心情、標籤、地點、天氣、地圖 |
-| 即時渲染 Markdown、加密內嵌圖片、自動儲存 | 全文搜尋、歷史上的今天 |
-| 一天多篇的新增、編輯、刪除 | 匯出 PDF / Markdown |
-| 時間軸、日曆、可收合側邊欄、專注模式 | 淺色主題、更換 DEK 或恢復金鑰、安裝程式與自動更新 |
+| v1：建立與開啟 Vault、離線恢復金鑰、解鎖、閒置與手動上鎖、改密碼 | 同步引擎（Git、私有雲、自架） |
+| v1：即時渲染 Markdown、加密內嵌圖片、自動儲存、一天多篇 | 心情、標籤、地點、天氣、地圖 |
+| v1：時間軸、日曆、可收合側邊欄、專注模式 | 歷史上的今天、匯出 PDF / Markdown |
+| v2：深色與淺色主題、寫作字體與字級 | 更換 DEK 或恢復金鑰 |
+| v2：全文搜尋（僅記憶體索引） | 自動更新、程式碼簽章 |
+| v2：Gmail 驗證碼重設主密碼（選用） | |
+| v2：Windows 安裝程式與免安裝版 | |
+
+v2 不改變 Vault 格式，v1 的日記庫與 `settings.json` 直接沿用，也能再用 v1 開啟。
 
 平台以 Windows 11 為主。程式碼不得寫死路徑分隔符號或 Windows 專屬 API，快捷鍵以 `CmdOrCtrl` 語意處理。
 
@@ -24,6 +28,9 @@
 | 編輯器 | **CodeMirror 6** + `@codemirror/lang-markdown` | 見下 |
 | 加密 | `node:crypto` | 零原生依賴；scrypt 與 AES-GCM 已在 Electron 45 內實測 |
 | 驗證 | zod | IPC 輸入與磁碟 JSON 的執行期檢查 |
+| 寄信 | nodemailer | 只用於 Gmail 重設；主行程直連 `smtp.gmail.com:465`，不經任何第三方伺服器 |
+| 本機加密 | Electron `safeStorage`（Windows 為 DPAPI） | 只用於 Gmail 重設的設定檔，見 CRYPTO_STORAGE §3.6 |
+| 打包 | electron-builder | NSIS 安裝程式與 Portable，見 §9 |
 | 圖片 | renderer 的 OffscreenCanvas | 見 CRYPTO_STORAGE §7 |
 | 測試 | Vitest（node / jsdom）、Playwright `_electron` | E2E 驅動真正的 Electron，不需下載瀏覽器 |
 
@@ -31,42 +38,56 @@
 
 ## 3. 視覺設計
 
-深色、低對比邊界、單一暖色。層次靠留白與字級，不靠框線與陰影。參考 Bear、Day One、Typora 的安靜感。
+低對比邊界、單一暖色。深色是預設：帶暖意的炭灰配月光金；淺色是溫潤的米白紙感。層次靠留白與字級，不靠框線與陰影。參考 Bear、Day One、Typora 的安靜感。
 
-Token 定義於 `src/renderer/src/styles/tokens.css`，**元件只能使用變數**。
+Token 定義於 `src/renderer/src/styles/tokens.css`，**元件只能使用變數**（`tests/unit/theme-tokens.test.ts` 會檢查色碼與兩個主題的對比）。
+
+外觀由 `<html>` 的 `data-theme`、`data-font`、`data-size` 控制，切換只是換掉 CSS 變數，不重建編輯器，也不改變 `editorKey`。主題同時放在網址片段（`#theme=light`），啟動與上鎖 reload 的第一次繪製就是正確的顏色；主行程同步設定 `nativeTheme.themeSource` 與視窗底色。
 
 ### 3.1 色彩
 
-| Token | 值 | 用途 | 對 `--color-bg` 對比 |
-| --- | --- | --- | --- |
-| `--color-bg` | `#16171a` | 寫作區 | |
-| `--color-bg-sidebar` | `#121316` | 側邊欄 | |
-| `--color-bg-raised` | `#1e2024` | 對話框、輸入框 | |
-| `--color-bg-hover` / `-active` | `#24262b` / `#2c2f35` | 清單列狀態 | |
-| `--color-border` | `#2a2d33` | 裝飾性分隔線 | |
-| `--color-border-strong` | `#696e79` | 輸入框與核取方塊外框 | 3.5 |
-| `--color-text` | `#d3cfc6` | 內文 | 11.5 |
-| `--color-text-heading` | `#e4e0d7` | 標題 | 13.6 |
-| `--color-text-secondary` | `#a09d96` | 次要資訊 | 6.6 |
-| `--color-text-muted` | `#8a8882` | 時間、提示文字 | 5.1 |
-| `--color-accent` | `#d0a874` | 焦點、今天、主要按鈕 | 8.1 |
-| `--color-danger` | `#d98b80` | 刪除、錯誤 | 6.8 |
-| `--color-success` | `#93b08a` | 成功提示 | 7.5 |
+| Token | 深色 | 淺色 | 用途 | 對 `--color-bg` 對比（深 / 淺） |
+| --- | --- | --- | --- | --- |
+| `--color-bg` | `#1b1a18` | `#f6f1e7` | 寫作區 |  |
+| `--color-bg-sidebar` | `#151412` | `#eee7da` | 側邊欄 |  |
+| `--color-bg-raised` | `#24221f` | `#fbf8f1` | 對話框、輸入框、程式碼區塊 |  |
+| `--color-bg-hover` | `#282622` | `#e7dfd0` | 清單列滑過 |  |
+| `--color-bg-active` | `#34312b` | `#ddd3c0` | 清單列選取 |  |
+| `--color-border` | `#302d28` | `#dcd3c2` | 裝飾性分隔線 |  |
+| `--color-border-strong` | `#7d776c` | `#8b806d` | 輸入框與核取方塊外框 | 3.9 / 3.5 |
+| `--color-text` | `#d6d0c4` | `#3d382f` | 內文 | 11.3 / 10.3 |
+| `--color-text-heading` | `#ece6d9` | `#28241d` | 標題 | 14.0 / 13.7 |
+| `--color-text-secondary` | `#aca698` | `#5f584b` | 次要資訊 | 7.2 / 6.3 |
+| `--color-text-muted` | `#958f83` | `#6a6253` | 時間、提示文字 | 5.4 / 5.4 |
+| `--color-accent` | `#dcb880` | `#855a22` | 焦點、今天、主要按鈕 | 9.3 / 5.4 |
+| `--color-danger` | `#e0978b` | `#a0402f` | 刪除、錯誤 | 7.4 / 5.7 |
+| `--color-success` | `#9fbb93` | `#4b683f` | 成功提示 | 8.3 / 5.6 |
+| `--color-mark` | `#6e5832` | `#e5c78c` | 搜尋結果標示 |  |
 
-不使用純白與純黑。`--color-text-muted` 在 `--color-bg-active` 上只有 3.8，選取中的列改用 `--color-text-secondary`。顏色不得是唯一的訊息來源。
+不使用純白與純黑。選取中的列，時間與摘要改用 `--color-text-secondary`。顏色不得是唯一的訊息來源。
 
 ### 3.2 字型與排版
 
-- 使用系統字型：西文 Segoe UI，中文 Microsoft JhengHei UI；macOS 與 Linux 有對應後備。不打包字型、不載入網路字型。
-- 內文 17px、行高 1.9、欄寬上限 680px（約 40 個中文字），置中。
-- 標題 H1 26px、H2 22px、H3 19px，行高 1.4，粗細 600；H4–H6 與內文同大。篇名 30px。
-- 介面文字 13–15px。中文不使用斜體字形，`*強調*` 以 `--color-text-heading` 加虛線底線表示，西文同樣處理以保持一致。
+- 使用系統字型，不打包字型、不載入網路字型。介面為 Segoe UI 與微軟正黑體。
+- 寫作字體有兩種：**無襯線**（預設；Segoe UI + Noto Sans TC，沒有時退回微軟正黑體）與**襯線書寫體**（Sitka Text / Georgia + Noto Serif TC，沒有時退回新細明體）。只影響篇名與內文，不影響介面。
+- 字體大小：
+
+| 選項 | 內文 | H3 / H2 / H1 | 篇名 |
+| --- | --- | --- | --- |
+| 小 | 15.5px | 17 / 20 / 24px | 27px |
+| 中（預設） | 17px | 19 / 22 / 26px | 30px |
+| 大 | 20px | 22 / 25 / 30px | 35px |
+
+- 內文行高 1.9（襯線 1.95）、字距 0.02em、欄寬固定約 40 個中文字並隨字級變寬。標題行高 1.4、粗細 600；H4–H6 與內文同大。
+- `text-autospace: normal` 讓中英文之間自動留白，只影響顯示，不改動內容。
+- 中文不使用斜體字形，`*強調*` 以 `--color-text-heading` 加虛線底線表示，西文同樣處理以保持一致。
+- 圖片圓角 12px、上下留 24px、不超過視窗高度的 72%；程式碼區塊首尾圓角、內距 16px。
 
 ### 3.3 間距與動態
 
 - 間距用 4、8、12、16、24、32、48、72px。寫作區上方 72px，左右至少 48px，底部留 40vh 讓最後一行不貼底。
-- 側邊欄 272px。視窗最小 720×520；寬度小於 900px 時側邊欄改為覆蓋在寫作區上方。
-- 動畫只用於側邊欄與專注模式切換，200ms；`prefers-reduced-motion` 時為 0。
+- 側邊欄 288px。視窗最小 720×520；寬度小於 900px 時側邊欄改為覆蓋在寫作區上方。
+- 動畫只用於側邊欄、專注模式、主題換色與淡入，120–200ms；`prefers-reduced-motion` 時為 0。
 
 ## 4. 畫面與流程
 
@@ -87,22 +108,29 @@ Token 定義於 `src/renderer/src/styles/tokens.css`，**元件只能使用變�
 2. **主密碼**：輸入兩次，可切換顯示。說明「至少 8 個字，建議用一句只有你知道的話。」
 3. **恢復金鑰**：以等寬字顯示 9 組，提供「複製」（旁註「60 秒後自動清除；若開啟了 Windows 剪貼簿歷程記錄，請自行刪除」）。說明「忘記主密碼時，這是唯一的救回方式。它只會顯示這一次，請抄下來，放在電腦以外的地方。」
 4. **確認**：隱藏金鑰，要求輸入指定的第 N 組，並勾選「我已妥善保存恢復金鑰」。可返回上一步重看（仍在同一次 `prepare` 內）。
-5. 建立完成，進入主畫面。
+5. **Gmail 重設（選用）**：日記庫已建立。可以在這裡啟用 Gmail 驗證碼重設，或按「先跳過」，之後在設定啟用。
 
-中途離開不會留下任何檔案。
+第 4 步確認之前離開，不會留下任何檔案。
 
 ### 4.2 解鎖
 
 置中的密碼欄，自動取得焦點，Enter 送出。處理中停用輸入並顯示「正在解鎖…」。錯誤時顯示「密碼不正確」，保留焦點並全選。`reason: 'idle'` 時顯示「閒置了一段時間，已為你上鎖。」
 
-次要連結：「忘記密碼」→ 輸入恢復金鑰與新密碼兩次 → 成功後直接進入主畫面。「開啟其他日記庫」→ 資料夾選擇器。
+次要連結：「忘記密碼」→ 重設主密碼 → 成功後直接進入主畫面。「開啟其他日記庫」→ 資料夾選擇器。
+
+重設主密碼有兩種方式：
+
+- **離線恢復金鑰**：輸入恢復金鑰與新密碼兩次。永遠可用。
+- **Gmail 驗證碼**：已啟用時預設顯示。按「寄送驗證碼」→ 輸入 6 位數與新密碼兩次。畫面顯示剩餘時間與重新寄送的倒數。
+
+Gmail 設定在這台電腦解不開時（換電腦、重灌 Windows），說明原因並直接顯示離線恢復金鑰。
 
 ### 4.3 主畫面
 
 ```
 ┌──────────────┬─────────────────────────────────────────────┐
-│ 時間軸  日曆 │ ☰                          已儲存   ◱  🔒  │
-│              │                                             │
+│ 🔍 搜尋      │ ☰                          已儲存   ◱  🔒  │
+│ 時間軸  日曆 │                                             │
 │ 十二月二十六日│        12 月 26 日 星期六  22:03            │
 │  22:03 冬夜  │        冬夜                                 │
 │  08:10 早晨… │                                             │
@@ -117,18 +145,28 @@ Token 定義於 `src/renderer/src/styles/tokens.css`，**元件只能使用變�
 - **解鎖後**：開啟今天最新的一篇；今天還沒寫，則顯示今天的空白稿並把游標放在內文。
 - **空白稿不落檔**：第一次輸入文字或插入圖片時才呼叫 `entries.create`。只有空白字元不算內容。
 - **時間軸**：依日期分組，新到舊。每列為時間與篇名；沒有篇名時顯示摘要第一行；兩者皆無顯示「（空白）」。跨年顯示年份。超過 200 列時需虛擬化或以 `content-visibility` 確保捲動流暢。
-- **日曆**：月檢視，週日起始，可切換上下月與「回到今天」。有日記的日期以圓點標示，今天以強調色外框標示。點選日期，下方列出當天各篇，並提供「在這天寫一篇」。未來日期不可新增。
+- **日曆**：月檢視，週日起始，可切換上下月與「回到今天」。有日記的日期以圓點標示（一篇一點，最多三點），今天以強調色外框標示。點選日期，下方列出當天各篇，並提供「在這天寫一篇」。未來日期不可新增。
 - **新增**：同一天可有任意多篇。補寫過去日期時 `localDate` 為該日，時間顯示實際寫作時間。
 - **刪除**：在該篇的「更多」選單。確認對話框寫明「刪除後無法復原。只用在這篇的圖片也會一併刪除。」預設焦點在「取消」。刪除後切換到時間軸上的相鄰篇。
+- **搜尋**：側邊欄頂端。輸入後以符合的日記取代時間軸或日曆，依日期新到舊，顯示篇數、標示關鍵字與前後文；比對篇名與內文，不分大小寫與全半形，中文任意片段皆可，空白分隔的多個詞須同時出現。輸入法組字中不查詢。點選結果與時間軸走同一個離開流程，未存妥時不會切換。存檔、新增、刪除後結果自動更新。最多列出 300 篇，篇數仍為實際總數。顯示結果期間，時間軸與日曆分頁都不是選取狀態；點任一分頁即清除搜尋並切回。
+- **小視窗**：寬度小於 900px 時側邊欄是覆蓋式；選好或新增一篇後自動收合。
 - **無法讀取的檔案**：`unreadableCount > 0` 時，側邊欄底部顯示「有 N 個檔案無法讀取，已原樣保留。」
 
 ### 4.4 專注模式
 
-隱藏側邊欄與頂列，只留寫作區。滑鼠移到視窗頂端 48px 時淡入頂列。`Esc` 離開（輸入法組字中除外）。不寫入設定，也不切換全螢幕。上鎖與自動儲存照常。
+隱藏側邊欄與頂列，只留寫作區。從按鈕進入時，焦點會移到編輯器，可直接開始寫。滑鼠移到視窗頂端 48px 時淡入頂列。`Esc` 離開（輸入法組字中除外）。不寫入設定，也不切換全螢幕。上鎖與自動儲存照常。
 
 ### 4.5 設定
 
-一個對話框，只有：閒置上鎖時間（5、10、15、30、60、120 分鐘，沒有「永不」）、變更主密碼、日記庫路徑（唯讀）、版本。
+一個對話框，依序為：
+
+- **外觀**：主題、寫作字體、字體大小，立即套用。
+- **閒置上鎖時間**：5、10、15、30、60、120 分鐘，沒有「永不」。
+- **變更主密碼**。
+- **Gmail 驗證碼重設密碼**：說明風險、取得應用程式密碼的步驟、寄送測試信。啟用、修改、停用都要先輸入目前主密碼；啟用時會實際登入 Gmail，失敗則不儲存。
+- 日記庫路徑（唯讀，可複製）、版本。
+
+外觀、閒置時間與側邊欄狀態存在 `settings.json`。寫不進磁碟時，這次執行仍套用新值，並提示無法儲存。
 
 ### 4.6 儲存狀態
 
@@ -136,7 +174,7 @@ Token 定義於 `src/renderer/src/styles/tokens.css`，**元件只能使用變�
 | --- | --- |
 | 有未存變更或儲存中 | 「儲存中…」（延遲 300ms 才顯示，避免閃爍） |
 | 已寫入磁碟 | 「已儲存」 |
-| `durability: 'pending'` | 「磁碟無法寫入，持續重試中」，以警示色顯示 |
+| `durability: 'pending'` | 「磁碟無法寫入，持續重試中」，以警示色顯示；背景重試成功後，由 `entries:pending-writes-changed` 事件自動改為「已儲存」。上鎖後重新解鎖時，由 `entries:list` 的 `pendingEntryIds` 接續顯示 |
 | `REVISION_CONFLICT` | 橫幅：「這篇在別處被更動過」，提供「把目前內容存成新的一篇」 |
 | 其他錯誤 | 以警示色顯示該錯誤的文案 |
 
@@ -149,6 +187,7 @@ Token 定義於 `src/renderer/src/styles/tokens.css`，**元件只能使用變�
 | `Ctrl+\` | 收合或展開側邊欄 |
 | `Ctrl+Shift+F` | 專注模式 |
 | `Ctrl+1` / `Ctrl+2` | 時間軸 / 日曆 |
+| `Ctrl+K` | 展開側邊欄並聚焦搜尋；`Esc` 先清除文字，再按一次回到編輯器 |
 | `Ctrl+S` | 立即儲存 |
 | `Ctrl+,` | 設定 |
 | `Ctrl+B` / `Ctrl+I` | 粗體 / 強調 |
@@ -164,25 +203,29 @@ src/main/
   vault/                      atomic-write、meta-store、vault-files、vault-location、
                               entry-repository、asset-repository、webp-inspect
   session/                    session-manager（狀態機）、vault-setup、idle-timer
-  settings/settings-store.ts
+  search/entry-search.ts      正規化、比對、摘錄（純函式）
+  recovery/                   email-recovery-service、email-recovery-store、mail-sender、otp-challenge
+  settings/                   settings-store.ts、window-theme.ts
   protocol/asset-protocol.ts
   ipc/                        schemas.ts（zod）、register.ts
 src/shared/
-  markdown-text.ts            產生摘要、擷取圖片引用（main 使用）
+  markdown-text.ts            產生摘要、擷取圖片引用、搜尋用純文字（main 使用）
 src/renderer/src/
   App.tsx
   state/                      session-store、journal-store
-  screens/                    Welcome、CreateVault、VaultMissing、Unlock、ResetPassword、Journal
-  components/                 Dialog、Button、PasswordField、Icon
-  sidebar/                    Sidebar、Timeline、Calendar、calendar-grid.ts
+  screens/                    Welcome、CreateVault、VaultMissing、Unlock、ResetPassword、ResetByEmail、Journal
+  components/                 Dialog、Button、PasswordField、NewPasswordFields、SegmentedControl、
+                              EmailRecoveryPanel、HighlightedText、Icon
+  sidebar/                    Sidebar、Timeline、Calendar、SearchResults、EntryRow、DayHeading、
+                              calendar-grid.ts、use-entry-search.ts
   editor/                     EntryEditor.tsx、autosave.ts、image-import.ts、
                               live-preview/（decorations、widgets、theme）
-  lib/                        dates.ts、error-messages.ts
+  lib/                        dates.ts、error-messages.ts、appearance.ts
 ```
 
 邊界規則：
 
-- `crypto/` 與 `vault/` 不得 import `electron`，才能用 Vitest 直接測試。
+- `crypto/`、`vault/`、`search/`、`recovery/` 不得 import `electron`（`safeStorage` 由 `index.ts` 注入），才能用 Vitest 直接測試。
 - renderer 不得自行組出明文以外的儲存概念，例如 IV 或檔案路徑。
 - 時鐘、亂數、檔案系統錯誤以參數注入測試，不使用測試專用的環境變數或後門。
 
@@ -253,9 +296,23 @@ src/renderer/src/
 | `session:reset-password` | `locked` | `RECOVERY_KEY_MALFORMED`、`RECOVERY_KEY_MISMATCH`、`WEAK_PASSWORD` |
 | `session:flush-complete` | 任何 | 未知的 `requestId` 忽略。renderer 在解鎖期間必須訂閱 `flush-requested` 並一律回報，否則每次上鎖與關閉都會等滿 3 秒 |
 | `entries:*` 的 `list` / `get` / `create` / `save` / `delete` | `unlocked` | `LOCKED`、`NOT_FOUND`、`REVISION_CONFLICT`、`DECRYPT_FAILED` |
+| `entries:search` | `unlocked` | 查詢字串上限 100 字；回傳總篇數與每篇的摘錄、標示範圍（字元位置，不是 HTML） |
+| `email-recovery:get-status` | 任何 | 狀態、遮罩後的地址、驗證碼剩餘秒數、可重寄秒數。不含驗證碼與憑證 |
+| `email-recovery:send-test` | `unlocked` | 使用輸入中或已儲存的憑證。`EMAIL_AUTH_FAILED`、`EMAIL_SEND_FAILED`、`BUSY` |
+| `email-recovery:enable` / `disable` | `unlocked` | 需要目前主密碼。`WRONG_PASSWORD`、`EMAIL_RECOVERY_UNAVAILABLE`、`EMAIL_AUTH_FAILED` |
+| `email-recovery:request-code` | `locked` | `OTP_COOLDOWN`、`EMAIL_RECOVERY_NOT_CONFIGURED`、`EMAIL_RECOVERY_UNAVAILABLE` |
+| `email-recovery:reset-password` | `locked` | `OTP_INCORRECT`、`OTP_EXPIRED`、`OTP_LOCKED`、`WEAK_PASSWORD` |
 | `assets:import-image` | `unlocked` | `IMAGE_INVALID`、`IMAGE_TOO_LARGE` |
 | `settings:get` / `update` | 任何 | 未知欄位或選項外的分鐘數回傳 `INVALID_INPUT` |
+| `system:copy-vault-path` | `unlocked` | 主行程把目前日記庫的路徑寫入剪貼簿；不接受 renderer 提供的文字 |
 | `system:open-external` | `unlocked` | 只允許 `http:`、`https:`、`mailto:` |
+
+主行程主動送出的事件：
+
+| 事件 | 內容 | 時機 |
+| --- | --- | --- |
+| `session:flush-requested` | `requestId`、`reason` | 上鎖或關閉前要求儲存草稿 |
+| `entries:pending-writes-changed` | `pendingEntryIds` | 等待寫入磁碟的日記清單有變；只含 UUID |
 
 共同規則：
 
@@ -284,4 +341,30 @@ src/renderer/src/
 | A15 | 2,000 篇、每篇 3 KB 的日記庫，解鎖的掃描階段（不含 scrypt）少於 2 秒 | 整合（本機量測） |
 | A16 | 介面全為繁體中文，元件沒有寫死色碼；全部功能可用鍵盤操作 | 檢查 + E2E |
 
-安全不變量 S1–S9（CRYPTO_STORAGE §6.3）同為驗收標準。
+| B1 | 主題、字體、字級可切換並記住；切換時編輯器 DOM、復原歷史與 `editorKey` 不變；兩個主題的文字對比都至少 4.5 | 單元 + 元件 + E2E |
+| B2 | 中文片段可搜尋並標示；新增、編輯、刪除後同步；上鎖後查詢回傳 `LOCKED`；2,000 篇的查詢少於 50 毫秒 | 單元 + E2E（本機量測） |
+| B3 | Gmail 重設可完成，之後新密碼與原離線恢復金鑰都有效；驗證碼 10 分鐘、單次、錯 5 次作廢、60 秒冷卻 | 單元 + 整合 + E2E（本機假 SMTP） |
+| B4 | 掃描 Vault 與 `userData`，找不到 Gmail 帳號與應用程式密碼明文 | E2E |
+| B5 | v1 的日記庫與設定可直接使用；啟用 Gmail 重設不改變 Vault 內任何檔案 | 整合 + E2E |
+| B6 | 小於 900px 時選好一篇自動收合；磁碟恢復後自動顯示「已儲存」 | 元件 + E2E |
+| B7 | 安裝版與免安裝版可啟動、解鎖、寫作與上鎖；解除安裝不刪除日記庫 | `npm run smoke:packaged` + 人工 |
+
+安全不變量 S1–S10（CRYPTO_STORAGE §6.4）同為驗收標準。
+
+## 9. 圖示與 Windows 打包
+
+圖示原稿是 `build/icon.svg`（新月與攤開的紙頁）；40px 以下改用簡化的 `build/icon-small.svg`。`npm run icons` 以 Electron 內建的 Chromium 產生 `build/icon.ico`（16、20、24、32、40、48、64、128、256px）與 `build/icon.png`。
+
+`npm run dist` 依 `electron-builder.yml` 產生到 `release/`（不進版控）：
+
+| 檔案 | 說明 |
+| --- | --- |
+| `Nocturne-Setup-2.0.0.exe` | NSIS 安裝程式：可選資料夾，建立桌面與開始功能表捷徑，附解除安裝 |
+| `Nocturne-Portable-2.0.0.exe` | 免安裝版：每次啟動解壓到各自的暫存資料夾，結束後刪除 |
+
+- 兩者與原始碼版共用 `%APPDATA%\Nocturne` 的設定；同一份設定同時只能開一個視窗。
+- **解除安裝與升級只刪除程式自己的檔案**（`build/installer.nsh`）。electron-builder 預設會刪掉整個安裝資料夾，日記庫若放在裡面會一起消失。升級 Electron 後若多出新檔案，`tests/unit/installer-files.test.ts` 會失敗，提醒補進該清單。App 也不允許在安裝資料夾內建立新日記庫，既有的仍可開啟。
+- 免安裝版啟動時沒有畫面提示：首次因防毒掃描約 15–20 秒，之後約 5–7 秒。這是自解壓格式的特性。
+- 免安裝版不可共用固定的解壓資料夾，否則重複開啟時會刪掉執行中那份的檔案。
+- Electron fuses：關閉 `RunAsNode`、`NODE_OPTIONS`、`--inspect`，只從 `app.asar` 載入並驗證完整性。因此 Playwright 的 `_electron` 不能驅動正式版，`npm run smoke:packaged -- <exe>` 改用 Chromium 的 CDP。
+- 沒有程式碼簽章，首次執行時 Windows SmartScreen 會警告。

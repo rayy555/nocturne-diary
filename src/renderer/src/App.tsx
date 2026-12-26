@@ -1,4 +1,5 @@
-import { useEffect } from 'react';
+import { useEffect, useLayoutEffect } from 'react';
+import { applyAppearance } from './lib/appearance';
 import { CreateVault } from './screens/CreateVault';
 import { Journal } from './screens/Journal';
 import { ResetPassword } from './screens/ResetPassword';
@@ -9,6 +10,7 @@ import { useSessionStore } from './state/session-store';
 
 export function App() {
   const session = useSessionStore((s) => s.session);
+  const settings = useSessionStore((s) => s.settings);
   const bootstrapping = useSessionStore((s) => s.bootstrapping);
   const screenOverride = useSessionStore((s) => s.screenOverride);
   const pendingSelection = useSessionStore((s) => s.pendingSelection);
@@ -17,6 +19,10 @@ export function App() {
   useEffect(() => {
     void bootstrap();
   }, [bootstrap]);
+
+  useLayoutEffect(() => {
+    if (settings !== null) applyAppearance(settings);
+  }, [settings]);
 
   if (bootstrapping || session === null) {
     return (

@@ -1,5 +1,8 @@
 /** Vault 磁碟格式與產品常數。修改任何「格式」常數前，必須先更新 docs/CRYPTO_STORAGE.md。 */
 
+/** 與 package.json 的 version 相同（由 contracts.test.ts 檢查）。 */
+export const APP_VERSION = '2.0.0';
+
 // ── Vault 目錄 ────────────────────────────────────────────────
 export const VAULT_FORMAT = 'nocturne-vault';
 export const VAULT_FORMAT_VERSION = 1;
@@ -36,6 +39,18 @@ export const AUTO_LOCK_MINUTES_OPTIONS = [5, 10, 15, 30, 60, 120] as const;
 export const AUTO_LOCK_MINUTES_DEFAULT = 30;
 /** 上鎖前等待 renderer 送出未存草稿的上限；逾時仍會上鎖。 */
 export const LOCK_FLUSH_TIMEOUT_MS = 3_000;
+
+// ── Gmail 驗證碼重設密碼 ───────────────────────────────────────
+export const OTP_LENGTH = 6;
+export const OTP_TTL_MS = 10 * 60_000;
+export const OTP_MAX_ATTEMPTS = 5;
+export const OTP_RESEND_COOLDOWN_MS = 60_000;
+export const GMAIL_APP_PASSWORD_LENGTH = 16;
+
+// ── 搜尋 ─────────────────────────────────────────────────────
+export const SEARCH_QUERY_MAX_LENGTH = 100;
+/** 單次回傳的上限；總筆數另外回報。 */
+export const SEARCH_MAX_HITS = 300;
 
 // ── 編輯與圖片 ────────────────────────────────────────────────
 export const AUTOSAVE_DEBOUNCE_MS = 800;

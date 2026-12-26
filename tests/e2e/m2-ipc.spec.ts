@@ -39,7 +39,9 @@ interface E2eNocturneApi {
       title: string;
       body: string;
     }): Promise<E2eResult<{ entry: { id: string; revision: number } }>>;
+    search(query: string): Promise<E2eResult<{ total: number }>>;
   };
+  emailRecovery: { getStatus(): Promise<E2eResult<{ state: string }>> };
   assets: {
     importImage(input: {
       webp: Uint8Array;

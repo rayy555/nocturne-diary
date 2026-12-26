@@ -49,6 +49,16 @@ const api: NocturneApi = {
     create: (input) => invoke('entries:create', input),
     save: (input) => invoke('entries:save', input),
     delete: (id) => invoke('entries:delete', { id }),
+    search: (query) => invoke('entries:search', { query }),
+    onPendingWritesChanged: (listener) => subscribe('entries:pending-writes-changed', listener),
+  },
+  emailRecovery: {
+    getStatus: () => invoke('email-recovery:get-status'),
+    sendTest: (input) => invoke('email-recovery:send-test', input),
+    enable: (input) => invoke('email-recovery:enable', input),
+    disable: (currentPassword) => invoke('email-recovery:disable', { currentPassword }),
+    requestCode: () => invoke('email-recovery:request-code'),
+    resetPassword: (input) => invoke('email-recovery:reset-password', input),
   },
   assets: {
     importImage: (input) => invoke('assets:import-image', input),
@@ -59,6 +69,7 @@ const api: NocturneApi = {
   },
   system: {
     openExternal: (url) => invoke('system:open-external', { url }),
+    copyVaultPath: () => invoke('system:copy-vault-path'),
   },
 };
 

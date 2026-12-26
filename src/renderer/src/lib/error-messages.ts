@@ -21,6 +21,16 @@ export const ERROR_MESSAGES: Record<ErrorCode, string> = {
   RECOVERY_KEY_MALFORMED: '恢復金鑰格式不正確，請檢查是否有抄錯字元',
   RECOVERY_KEY_MISMATCH: '這組恢復金鑰與目前的日記庫不符',
 
+  EMAIL_RECOVERY_UNAVAILABLE:
+    '這台電腦無法使用 Gmail 驗證碼重設，請改用離線恢復金鑰',
+  EMAIL_RECOVERY_NOT_CONFIGURED: '這台電腦沒有為這個日記庫啟用 Gmail 驗證碼重設',
+  EMAIL_AUTH_FAILED: 'Gmail 不接受這組帳號與應用程式密碼，請確認後再試',
+  EMAIL_SEND_FAILED: '無法連上 Gmail，請檢查網路或防火牆後再試',
+  OTP_INCORRECT: '驗證碼不正確，連續輸錯 5 次就會作廢',
+  OTP_EXPIRED: '驗證碼已失效，請重新寄送',
+  OTP_LOCKED: '已輸錯 5 次，這組驗證碼作廢，請重新寄送',
+  OTP_COOLDOWN: '剛寄出過驗證碼，請稍候再重新寄送',
+
   NOT_FOUND: '找不到指定的內容',
   REVISION_CONFLICT: '這篇在別處被更動過',
   DECRYPT_FAILED: '無法解密這份檔案',

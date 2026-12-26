@@ -1,4 +1,4 @@
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   app,
@@ -8,23 +8,32 @@ import {
   ipcMain,
   Menu,
   powerMonitor,
+  nativeTheme,
   protocol,
+  safeStorage,
   screen,
   session,
   shell,
 } from 'electron';
 import { ASSET_SCHEME } from '@shared/constants';
+import type { ThemeName } from '@shared/session';
 import { AppFailure } from './app-error';
 import { registerIpcHandlers, type IpcHandlerMap } from './ipc/register';
+import { EmailRecoveryService } from './recovery/email-recovery-service';
+import { EmailRecoveryStore } from './recovery/email-recovery-store';
+import { GmailSender } from './recovery/mail-sender';
 import { registerAssetProtocol } from './protocol/asset-protocol';
 import { IdleTimer } from './session/idle-timer';
 import { SessionManager } from './session/session-manager';
 import { VaultSetupService } from './session/vault-setup';
 import { SettingsStore, type WindowBounds } from './settings/settings-store';
+import { THEME_WINDOW_BACKGROUND } from './settings/window-theme';
 import { resolveVaultLocation } from './vault/vault-location';
 
 /** 非 `persist:` 開頭的 partition 完全存在記憶體，Chromium 不會把快取寫進磁碟。 */
 const SESSION_PARTITION = 'nocturne';
+/** 必須與 electron-builder 的 appId 相同，工作列圖示與捷徑才會歸在同一組。 */
+const APP_USER_MODEL_ID = 'com.nocturne.diary';
 const ALLOWED_EXTERNAL_PROTOCOLS = new Set(['http:', 'https:', 'mailto:']);
 
 // 必須在 app ready 之前註冊；實際的 handler 掛在上述記憶體 session。
@@ -84,6 +93,7 @@ function isBoundsVisible(bounds: WindowBounds): boolean {
 function createMainWindow(
   memSession: Electron.Session,
   savedBounds: WindowBounds | undefined,
+  theme: ThemeName,
 ): BrowserWindow {
   const useSaved = savedBounds !== undefined && isBoundsVisible(savedBounds);
 
@@ -97,7 +107,9 @@ function createMainWindow(
     minHeight: 520,
     show: false,
     title: 'Nocturne',
-    backgroundColor: '#16171a',
+    backgroundColor: THEME_WINDOW_BACKGROUND[theme],
+    // 打包後由執行檔內嵌的圖示提供；開發模式下執行檔是 electron.exe，需自行指定
+    ...(app.isPackaged ? {} : { icon: join(app.getAppPath(), 'build', 'icon.ico') }),
     autoHideMenuBar: true,
     webPreferences: {
       preload: fileURLToPath(new URL('../preload/index.cjs', import.meta.url)),
@@ -116,13 +128,17 @@ function createMainWindow(
   window.webContents.on('will-navigate', (event) => event.preventDefault());
 
   const devServerUrl = process.env['ELECTRON_RENDERER_URL'];
+  // 以網址片段帶入主題，renderer 在第一次繪製前就能套用，淺色主題啟動時不會閃過深色
+  const hash = `theme=${theme}`;
   if (!app.isPackaged && devServerUrl) {
-    void window.loadURL(devServerUrl);
+    void window.loadURL(`${devServerUrl}#${hash}`);
   } else {
-    void window.loadFile(fileURLToPath(new URL('../renderer/index.html', import.meta.url)));
+    void window.loadFile(fileURLToPath(new URL('../renderer/index.html', import.meta.url)), { hash });
   }
   return window;
 }
+
+app.setAppUserModelId(APP_USER_MODEL_ID);
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();
@@ -132,6 +148,7 @@ if (!app.requestSingleInstanceLock()) {
   let vaultSetup: VaultSetupService | null = null;
   let sessionManager: SessionManager | null = null;
   let idleTimer: IdleTimer | null = null;
+  let emailRecovery: EmailRecoveryService | null = null;
 
   app.on('second-instance', () => {
     if (mainWindow?.isMinimized()) mainWindow.restore();
@@ -142,6 +159,7 @@ if (!app.requestSingleInstanceLock()) {
   app.on('will-quit', () => {
     void vaultSetup?.dispose();
     idleTimer?.stop();
+    emailRecovery?.clearChallenge();
     sessionManager?.dispose();
   });
 
@@ -154,6 +172,8 @@ if (!app.requestSingleInstanceLock()) {
 
     settingsStore = new SettingsStore(join(app.getPath('userData'), 'settings.json'));
     await settingsStore.load();
+    // 標題列與系統對話框跟隨 App 主題，而不是系統設定
+    nativeTheme.themeSource = settingsStore.getAppSettings().theme;
 
     vaultSetup = new VaultSetupService({
       clipboard: {
@@ -183,11 +203,34 @@ if (!app.requestSingleInstanceLock()) {
           mainWindow.webContents.reload();
         }
       },
-      onUnlocked: () => timer.start(),
+      onUnlocked: () => {
+        timer.start();
+        emailRecovery?.clearChallenge();
+      },
       onLocked: () => timer.stop(),
+      onPendingWritesChanged: (pendingEntryIds) => {
+        if (mainWindow !== null && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('entries:pending-writes-changed', { pendingEntryIds });
+        }
+      },
     });
     sessionManager = manager;
     await manager.initialize();
+
+    const recovery = new EmailRecoveryService({
+      session: manager,
+      store: new EmailRecoveryStore(join(app.getPath('userData'), 'email-recovery'), {
+        // Linux 沒有鑰匙圈時的 basic_text 後端等同明文，視為不可用
+        isAvailable: () =>
+          safeStorage.isEncryptionAvailable() &&
+          (process.platform !== 'linux' ||
+            safeStorage.getSelectedStorageBackend() !== 'basic_text'),
+        protect: (plaintext) => safeStorage.encryptString(plaintext),
+        unprotect: (ciphertext) => safeStorage.decryptString(ciphertext),
+      }),
+      sender: new GmailSender(),
+    });
+    emailRecovery = recovery;
 
     registerAssetProtocol(memSession, {
       isUnlocked: () => manager.isUnlocked(),
@@ -213,7 +256,11 @@ if (!app.requestSingleInstanceLock()) {
         if (result.canceled || result.filePaths.length === 0) {
           return null;
         }
-        const resolved = await resolveVaultLocation(result.filePaths[0]!, app.getAppPath());
+        const resolved = await resolveVaultLocation(
+          result.filePaths[0]!,
+          app.getAppPath(),
+          app.isPackaged ? dirname(app.getPath('exe')) : null,
+        );
         return activeSetup.registerSelection(resolved);
       },
       'vault:prepare': async (input) => {
@@ -242,6 +289,7 @@ if (!app.requestSingleInstanceLock()) {
           throw new AppFailure('BUSY', 'Lock current vault before opening another');
         }
         const selection = activeSetup.consumeSelection(selectionId);
+        recovery.clearChallenge();
         return manager.openExisting(selection.vaultPath);
       },
 
@@ -254,23 +302,46 @@ if (!app.requestSingleInstanceLock()) {
         manager.flushComplete(requestId);
       },
 
+      'email-recovery:get-status': () => recovery.getStatus(),
+      'email-recovery:send-test': (input) => recovery.sendTest(input),
+      'email-recovery:enable': (input) => recovery.enable(input),
+      'email-recovery:disable': ({ currentPassword }) => recovery.disable(currentPassword),
+      'email-recovery:request-code': () => recovery.requestCode(),
+      'email-recovery:reset-password': (input) => recovery.resetPassword(input),
+
       'entries:list': () => manager.listEntries(),
       'entries:get': ({ id }) => manager.getEntry(id),
       'entries:create': (input) => manager.createEntry(input),
       'entries:save': (input) => manager.saveEntry(input),
       'entries:delete': ({ id }) => manager.deleteEntry(id),
+      'entries:search': ({ query }) => manager.searchEntries(query),
 
       'assets:import-image': (input) => manager.importImage(input),
 
       'settings:get': () => activeSettings.getAppSettings(),
       'settings:update': async (patch) => {
-        const updated = await activeSettings.updateAppSettings(patch);
-        if (patch.autoLockMinutes !== undefined) {
-          timer.setMinutes(updated.autoLockMinutes);
+        try {
+          return await activeSettings.updateAppSettings(patch);
+        } finally {
+          // 設定檔寫不進去時，本次執行仍採用新值，畫面與實際行為才會一致
+          const current = activeSettings.getAppSettings();
+          if (patch.autoLockMinutes !== undefined) {
+            timer.setMinutes(current.autoLockMinutes);
+          }
+          if (patch.theme !== undefined) {
+            nativeTheme.themeSource = current.theme;
+            mainWindow?.setBackgroundColor(THEME_WINDOW_BACKGROUND[current.theme]);
+          }
         }
-        return updated;
       },
 
+      'system:copy-vault-path': () => {
+        const state = manager.getState();
+        if (state.status !== 'unlocked') {
+          throw new AppFailure('LOCKED', 'Vault is locked');
+        }
+        clipboard.writeText(state.vaultPath);
+      },
       'system:open-external': async ({ url }) => {
         if (!manager.isUnlocked()) {
           throw new AppFailure('LOCKED', 'Vault is locked');
@@ -290,7 +361,11 @@ if (!app.requestSingleInstanceLock()) {
 
     registerIpcHandlers(ipcMain, handlers, () => mainWindow);
 
-    mainWindow = createMainWindow(memSession, activeSettings.getWindowBounds());
+    mainWindow = createMainWindow(
+      memSession,
+      activeSettings.getWindowBounds(),
+      activeSettings.getAppSettings().theme,
+    );
 
     // 活動事件更新閒置時間戳（高頻事件維持 O(1)）
     mainWindow.webContents.on('input-event', () => {

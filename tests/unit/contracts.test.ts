@@ -1,5 +1,7 @@
+import { readFile } from 'node:fs/promises';
 import { describe, expect, it } from 'vitest';
 import {
+  APP_VERSION,
   AUTO_LOCK_MINUTES_DEFAULT,
   AUTO_LOCK_MINUTES_OPTIONS,
   ENVELOPE_HEADER_BYTES,
@@ -21,5 +23,10 @@ describe('格式常數彼此一致', () => {
   it('預設閒置上鎖時間為 30 分鐘且在選項內', () => {
     expect(AUTO_LOCK_MINUTES_DEFAULT).toBe(30);
     expect(AUTO_LOCK_MINUTES_OPTIONS).toContain(AUTO_LOCK_MINUTES_DEFAULT);
+  });
+
+  it('設定頁顯示的版本等於 package.json', async () => {
+    const pkg = JSON.parse(await readFile('package.json', 'utf8')) as { version: string };
+    expect(APP_VERSION).toBe(pkg.version);
   });
 });

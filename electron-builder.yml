@@ -1,0 +1,55 @@
+# Windows 打包設定：npm run dist → release/
+appId: com.nocturne.diary # 必須與 src/main/index.ts 的 APP_USER_MODEL_ID 相同
+productName: Nocturne
+copyright: Copyright © 2026 Nocturne
+directories:
+  output: release
+  buildResources: build
+files:
+  - out/**
+  - package.json
+  - '!**/*.{md,map,ts,cts,mts}'
+asar: true
+npmRebuild: false
+publish: null
+electronLanguages:
+  - zh-TW
+  - en-US
+electronFuses:
+  # 關閉可用來注入程式碼或附加除錯器的入口，並驗證 asar 未被竄改
+  runAsNode: false
+  enableNodeOptionsEnvironmentVariable: false
+  enableNodeCliInspectArguments: false
+  enableEmbeddedAsarIntegrityValidation: true
+  onlyLoadAppFromAsar: true
+win:
+  icon: build/icon.ico
+  executableName: Nocturne
+  target:
+    - target: nsis
+      arch: x64
+    - target: portable
+      arch: x64
+nsis:
+  artifactName: Nocturne-Setup-${version}.${ext}
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Nocturne
+  uninstallDisplayName: Nocturne
+  installerIcon: build/icon.ico
+  uninstallerIcon: build/icon.ico
+  installerHeaderIcon: build/icon.ico
+  installerLanguages: [zh_TW, en_US]
+  # 解除安裝只移除程式；設定與日記庫都留著（檔案層面的保護在 build/installer.nsh）
+  include: build/installer.nsh
+  deleteAppDataOnUninstall: false
+  differentialPackage: false
+portable:
+  artifactName: Nocturne-Portable-${version}.${ext}
+  # 每次啟動解壓到各自的暫存資料夾。預設會共用同一個，重複開啟時會刪掉執行中那份的檔案
+  unpackDirName: true
+  # 每次啟動都要解壓，改用解壓較快的 zip
+  useZip: true

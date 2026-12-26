@@ -6,12 +6,9 @@ const ASSET_URL_PATTERN = new RegExp(
   'g',
 );
 
-/**
- * 去除常見 Markdown 記號並壓縮空白，回傳最多 EXCERPT_LENGTH 個字元的摘要。
- * 以 code point 截斷，避免切開 surrogate pair。
- */
-export function toExcerpt(markdown: string): string {
-  const plain = markdown
+/** 移除圖片、連結網址、區塊前綴與圍欄行，保留文字與行內格式記號。 */
+function stripBlockMarkdown(markdown: string): string {
+  return markdown
     // 移除圍欄程式碼的圍欄行（保留內容）
     .replace(/^[ \t]*(`{3,}|~{3,})[^\n]*$/gm, '')
     // 移除圖片語法
@@ -21,7 +18,25 @@ export function toExcerpt(markdown: string): string {
     // 移除標題、引用、清單與核取方塊前綴
     .replace(/^[ \t]*(?:#{1,6}[ \t]+|>[ \t]?|(?:[-*+]|[0-9]+\.)[ \t]+(?:\[[ xX]\][ \t]+)?)/gm, '')
     // 移除水平分隔線
-    .replace(/^[ \t]*(?:---+|\*\*\*+|___+)[ \t]*$/gm, ' ')
+    .replace(/^[ \t]*(?:---+|\*\*\*+|___+)[ \t]*$/gm, ' ');
+}
+
+/** 移除行內格式記號，但保留英數字之間的底線（snake_case）。查詢詞也須套用同一函式。 */
+export function stripInlineMarks(text: string): string {
+  return text.replace(/\*+|~~|`+|(?<![A-Za-z0-9])_+|_+(?![A-Za-z0-9])/g, '');
+}
+
+/** 供全文搜尋使用的完整純文字，空白壓縮為單一空格。 */
+export function toSearchableText(markdown: string): string {
+  return stripInlineMarks(stripBlockMarkdown(markdown)).normalize('NFC').replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * 去除常見 Markdown 記號並壓縮空白，回傳最多 EXCERPT_LENGTH 個字元的摘要。
+ * 以 code point 截斷，避免切開 surrogate pair。
+ */
+export function toExcerpt(markdown: string): string {
+  const plain = stripBlockMarkdown(markdown)
     // 移除行內格式記號
     .replace(/(\*\*|__|~~|\*|_|`)/g, '')
     .replace(/\s+/g, ' ')

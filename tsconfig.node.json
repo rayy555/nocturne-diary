@@ -12,6 +12,7 @@
     "tests/unit/**/*.ts",
     "tests/integration/**/*.ts",
     "tests/fixtures/**/*.json",
+    "tests/helpers/**/*.ts",
     "electron.vite.config.ts",
     "vitest.config.ts"
   ]

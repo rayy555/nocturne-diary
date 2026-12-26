@@ -24,6 +24,8 @@ export interface EntryEditorHandle {
   getBody(): string;
   appendImage(imageUrl: string): void;
   isComposing(): boolean;
+  /** 字體或字級改變後重新量測行高；不重建 EditorState。 */
+  requestMeasure(): void;
 }
 
 export interface EntryEditorProps {
@@ -106,6 +108,9 @@ export const EntryEditor = forwardRef<EntryEditorHandle, EntryEditorProps>(funct
     },
     isComposing() {
       return viewRef.current?.composing ?? false;
+    },
+    requestMeasure() {
+      viewRef.current?.requestMeasure();
     },
   }));
 

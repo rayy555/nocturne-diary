@@ -34,6 +34,8 @@ async function createVaultThroughUi(
   await page.locator('#confirm-group-input').fill(recoveryKey.split('-')[groupNum - 1]!);
   await page.getByRole('checkbox').check();
   await page.getByRole('button', { name: '建立日記庫' }).click();
+  // 第 5 步（選填）：Gmail 重設可以跳過
+  await page.getByRole('button', { name: '先跳過' }).click();
   await expect(page.getByLabel('篇名')).toBeVisible();
   return recoveryKey;
 }
@@ -111,7 +113,7 @@ test('M5 總 E2E：建立 → 當天兩篇（含圖）→ 補寫昨天 → 刪�
       await expect(p.getByLabel('篇名')).toHaveValue('今天第二篇 DELETEME');
       await p.getByRole('button', { name: '更多' }).click();
       await p.getByRole('menuitem', { name: '刪除這篇' }).click();
-      await p.getByRole('button', { name: '刪除' }).click();
+      await p.getByRole('button', { name: '刪除', exact: true }).click();
       await expect(p.getByRole('button', { name: /今天第二篇 DELETEME/ })).toHaveCount(0);
 
       // 5. 切換至第一篇並測試專注模式（進出不遺失游標與內容）

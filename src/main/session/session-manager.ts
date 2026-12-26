@@ -6,6 +6,7 @@ import type {
   EntryDocument,
   EntryId,
   EntryList,
+  EntrySearchResult,
   ImportedImage,
   ImportImageInput,
   SaveEntryInput,
@@ -45,6 +46,8 @@ export interface SessionManagerOptions {
   kdfParams?: { N: number; r: number; p: number };
   onUnlocked?: () => void;
   onLocked?: () => void;
+  /** 只在解鎖期間呼叫。 */
+  onPendingWritesChanged?: (pendingEntryIds: EntryId[]) => void;
 }
 
 /**
@@ -60,6 +63,7 @@ export class SessionManager {
   private readonly kdfParams: { N: number; r: number; p: number };
   private readonly onUnlocked?: () => void;
   private readonly onLocked?: () => void;
+  private readonly onPendingWritesChanged?: (pendingEntryIds: EntryId[]) => void;
 
   private status: InternalSessionStatus = 'no-vault';
   private vaultPath: string | null = null;
@@ -72,6 +76,8 @@ export class SessionManager {
 
   /** 所有狀態轉換（openExisting、enterUnlockedAfterCommit、unlock、resetPassword、changePassword）共用互斥鎖。 */
   private transitionInProgress = false;
+  /** 每次開始上鎖時遞增，讓耗時操作能辨認自己屬於哪一次解鎖。 */
+  private lockEpoch = 0;
   private acceptingContentOps = false;
   private inFlightOps = 0;
   private drainResolvers: Array<() => void> = [];
@@ -89,6 +95,7 @@ export class SessionManager {
     this.kdfParams = options.kdfParams ?? SCRYPT_DEFAULT;
     this.onUnlocked = options.onUnlocked;
     this.onLocked = options.onLocked;
+    this.onPendingWritesChanged = options.onPendingWritesChanged;
   }
 
   async initialize(): Promise<SessionState> {
@@ -132,6 +139,15 @@ export class SessionManager {
 
   isUnlocked(): boolean {
     return this.status === 'unlocked' || this.status === 'locking';
+  }
+
+  /**
+   * 供需要等待網路的操作使用：回傳的函式只在「仍是同一次解鎖，且尚未開始上鎖」時為 true。
+   * isUnlocked() 在 locking 期間與重新解鎖後也是 true，不足以判斷。
+   */
+  watchCurrentUnlock(): () => boolean {
+    const epoch = this.lockEpoch;
+    return () => this.status === 'unlocked' && this.lockEpoch === epoch;
   }
 
   canSetupOrOpenVault(): boolean {
@@ -270,6 +286,7 @@ export class SessionManager {
 
   private async performLock(reason: 'manual' | 'idle'): Promise<void> {
     // 步驟 1：進入 locking，允許草稿 flush 寫入
+    this.lockEpoch += 1;
     this.status = 'locking';
     this.acceptingContentOps = true;
 
@@ -315,28 +332,47 @@ export class SessionManager {
     }
   }
 
-  async changePassword(input: ChangePasswordInput): Promise<void> {
-    if (this.transitionInProgress || this.status === 'unlocking' || this.status === 'locking') {
-      throw new AppFailure('BUSY', 'Session transition in progress');
+  /** 供 Gmail 重設設定檔對應到 Vault。需已設定 Vault；讀取的 meta 不含敏感資訊。 */
+  async readVaultId(): Promise<string> {
+    if (this.vaultPath === null) {
+      throw new AppFailure('VAULT_NOT_FOUND', 'No vault is configured');
     }
-    if (this.status !== 'unlocked' || !this.acceptingContentOps || this.dek === null || this.vaultPath === null) {
-      throw new AppFailure('LOCKED', 'Vault is locked');
-    }
+    const { meta } = await readMeta(this.vaultPath);
+    return meta.vaultId;
+  }
 
-    const vaultPath = this.vaultPath;
-    // 納入 in-flight 計數並全程使用獨立 DEK 副本，確保改密碼途中上鎖會等它完成且絕不包裹全零金鑰（A1）
+  async changePassword(input: ChangePasswordInput): Promise<void> {
+    this.assertUnlockedAndIdle();
+    const normalizedNew = assertValidPassword(input.newPassword);
+    await this.withVerifiedDek(input.currentPassword, ({ meta, vaultPath, dek }) =>
+      this.rewrapPasswordSlot(vaultPath, meta, normalizedNew, dek),
+    );
+  }
+
+  /**
+   * 重新驗證主密碼後，把 DEK 的獨立副本交給 `run`，結束後清零（CRYPTO_STORAGE §3.5）。
+   * 納入 in-flight 計數：途中上鎖會等它完成，且絕不會拿到已清零的金鑰（A1）。
+   */
+  async withVerifiedDek<T>(
+    password: string,
+    run: (context: {
+      vaultPath: string;
+      vaultId: string;
+      meta: VaultMeta;
+      dek: Buffer;
+    }) => Promise<T>,
+  ): Promise<T> {
+    this.assertUnlockedAndIdle();
+    const vaultPath = this.vaultPath!;
     this.transitionInProgress = true;
     this.inFlightOps += 1;
-    const dekCopy = Buffer.from(this.dek);
+    const dekCopy = Buffer.from(this.dek!);
     try {
-      const normalizedNew = assertValidPassword(input.newPassword);
       const { meta } = await readMeta(vaultPath);
-
-      // 即使已解鎖仍須驗證目前密碼（CRYPTO_STORAGE §3.5）
       const verifiedDek = await unwrapDek({
         vaultId: meta.vaultId,
         slot: meta.keySlots.password,
-        secret: input.currentPassword,
+        secret: password,
       });
       try {
         if (!verifiedDek.equals(dekCopy)) {
@@ -345,38 +381,7 @@ export class SessionManager {
       } finally {
         verifiedDek.fill(0);
       }
-
-      const newPasswordSlot = await createKeySlot({
-        vaultId: meta.vaultId,
-        type: 'password',
-        secret: normalizedNew,
-        dek: dekCopy,
-        kdfParams: this.kdfParams,
-        now: this.now(),
-      });
-
-      const nextMeta: VaultMeta = {
-        ...meta,
-        keySlots: {
-          ...meta.keySlots,
-          password: newPasswordSlot,
-        },
-      };
-
-      await writeMeta(vaultPath, nextMeta, async (readBack) => {
-        const check = await unwrapDek({
-          vaultId: readBack.vaultId,
-          slot: readBack.keySlots.password,
-          secret: normalizedNew,
-        });
-        try {
-          if (!check.equals(dekCopy)) {
-            throw new AppFailure('IO_ERROR', 'New password verification failed');
-          }
-        } finally {
-          check.fill(0);
-        }
-      });
+      return await run({ vaultPath, vaultId: meta.vaultId, meta, dek: dekCopy });
     } finally {
       dekCopy.fill(0);
       this.transitionInProgress = false;
@@ -385,61 +390,77 @@ export class SessionManager {
   }
 
   async resetPassword(input: ResetPasswordInput): Promise<SessionState> {
+    this.assertReadyForReset();
+    const recoveryEntropy = parseRecoveryKey(input.recoveryKey);
+    try {
+      return await this.performReset(input.newPassword, (meta) =>
+        unwrapDek({
+          vaultId: meta.vaultId,
+          slot: meta.keySlots.recovery,
+          secret: recoveryEntropy,
+        }),
+      );
+    } finally {
+      recoveryEntropy.fill(0);
+    }
+  }
+
+  /**
+   * 以本機封存的 DEK 重設主密碼。只有 EmailRecoveryService 在驗證碼通過後可以呼叫。
+   * `expectedVaultId` 確保 DEK 屬於目前這個 Vault，否則會寫出解不開日記的密碼槽。
+   */
+  async resetPasswordWithDek(
+    newPassword: string,
+    expectedVaultId: string,
+    unwrap: () => Buffer,
+  ): Promise<SessionState> {
+    this.assertReadyForReset();
+    return this.performReset(newPassword, async (meta) => {
+      if (meta.vaultId !== expectedVaultId) {
+        throw new AppFailure('EMAIL_RECOVERY_UNAVAILABLE', 'Vault changed during reset');
+      }
+      return unwrap();
+    });
+  }
+
+  assertReadyForReset(): void {
     if (this.transitionInProgress || this.status === 'unlocking' || this.status === 'locking') {
       throw new AppFailure('BUSY', 'Session transition in progress');
     }
     if (this.status !== 'locked' || this.vaultPath === null) {
       throw new AppFailure('INVALID_INPUT', 'Vault must be locked to reset password');
     }
+  }
 
-    const recoveryEntropy = parseRecoveryKey(input.recoveryKey);
+  private assertUnlockedAndIdle(): void {
+    if (this.transitionInProgress || this.status === 'unlocking' || this.status === 'locking') {
+      throw new AppFailure('BUSY', 'Session transition in progress');
+    }
+    if (
+      this.status !== 'unlocked' ||
+      !this.acceptingContentOps ||
+      this.dek === null ||
+      this.vaultPath === null
+    ) {
+      throw new AppFailure('LOCKED', 'Vault is locked');
+    }
+  }
+
+  private async performReset(
+    newPassword: string,
+    obtainDek: (meta: VaultMeta) => Promise<Buffer>,
+  ): Promise<SessionState> {
+    const vaultPath = this.vaultPath!;
     let unwrappedDek: Buffer | null = null;
     this.transitionInProgress = true;
     this.status = 'unlocking';
     try {
-      // 放進 try/finally 內，確保新密碼不合格時 recoveryEntropy 也會清零（C1）
-      const normalizedNew = assertValidPassword(input.newPassword);
-      const { meta } = await readMeta(this.vaultPath);
-      unwrappedDek = await unwrapDek({
-        vaultId: meta.vaultId,
-        slot: meta.keySlots.recovery,
-        secret: recoveryEntropy,
-      });
+      const normalizedNew = assertValidPassword(newPassword);
+      const { meta } = await readMeta(vaultPath);
+      unwrappedDek = await obtainDek(meta);
+      await this.rewrapPasswordSlot(vaultPath, meta, normalizedNew, unwrappedDek);
 
-      const newPasswordSlot = await createKeySlot({
-        vaultId: meta.vaultId,
-        type: 'password',
-        secret: normalizedNew,
-        dek: unwrappedDek,
-        kdfParams: this.kdfParams,
-        now: this.now(),
-      });
-
-      const nextMeta: VaultMeta = {
-        ...meta,
-        keySlots: {
-          ...meta.keySlots,
-          password: newPasswordSlot,
-        },
-      };
-
-      const targetDek = unwrappedDek;
-      await writeMeta(this.vaultPath, nextMeta, async (readBack) => {
-        const check = await unwrapDek({
-          vaultId: readBack.vaultId,
-          slot: readBack.keySlots.password,
-          secret: normalizedNew,
-        });
-        try {
-          if (!check.equals(targetDek)) {
-            throw new AppFailure('IO_ERROR', 'Reset password verification failed');
-          }
-        } finally {
-          check.fill(0);
-        }
-      });
-
-      await this.activateVault(this.vaultPath, unwrappedDek);
+      await this.activateVault(vaultPath, unwrappedDek);
       unwrappedDek = null;
       this.status = 'unlocked';
       this.acceptingContentOps = true;
@@ -451,9 +472,41 @@ export class SessionManager {
       this.status = 'locked';
       throw err;
     } finally {
-      recoveryEntropy.fill(0);
       this.transitionInProgress = false;
     }
+  }
+
+  /** 以新密碼重新包裹 DEK 並依三步順序寫入；`recovery` 槽原樣保留。 */
+  private async rewrapPasswordSlot(
+    vaultPath: string,
+    meta: VaultMeta,
+    normalizedPassword: string,
+    dek: Buffer,
+  ): Promise<void> {
+    const password = await createKeySlot({
+      vaultId: meta.vaultId,
+      type: 'password',
+      secret: normalizedPassword,
+      dek,
+      kdfParams: this.kdfParams,
+      now: this.now(),
+    });
+    const nextMeta: VaultMeta = { ...meta, keySlots: { ...meta.keySlots, password } };
+
+    await writeMeta(vaultPath, nextMeta, async (readBack) => {
+      const check = await unwrapDek({
+        vaultId: readBack.vaultId,
+        slot: readBack.keySlots.password,
+        secret: normalizedPassword,
+      });
+      try {
+        if (!check.equals(dek)) {
+          throw new AppFailure('IO_ERROR', 'New password verification failed');
+        }
+      } finally {
+        check.fill(0);
+      }
+    });
   }
 
   async listEntries(): Promise<EntryList> {
@@ -474,6 +527,10 @@ export class SessionManager {
 
   async deleteEntry(id: EntryId): Promise<void> {
     return this.withContentOp(() => this.entryRepo!.delete(id));
+  }
+
+  async searchEntries(query: string): Promise<EntrySearchResult> {
+    return this.withContentOp(async () => this.entryRepo!.search(query));
   }
 
   async importImage(input: ImportImageInput): Promise<ImportedImage> {
@@ -523,7 +580,11 @@ export class SessionManager {
   private async activateVault(vaultPath: string, dek: Buffer): Promise<void> {
     if (this.vaultFiles === null || this.vaultFiles.vaultDir !== vaultPath) {
       this.vaultFiles?.stopRetryTimer();
-      this.vaultFiles = new VaultFiles(vaultPath);
+      this.vaultFiles = new VaultFiles(vaultPath, {
+        onPendingChange: (ids) => {
+          if (this.isUnlocked()) this.onPendingWritesChanged?.(ids);
+        },
+      });
     }
 
     try {

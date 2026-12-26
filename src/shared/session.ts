@@ -1,3 +1,5 @@
+import { AUTO_LOCK_MINUTES_DEFAULT } from './constants';
+
 export type LockReason = 'startup' | 'manual' | 'idle';
 
 export type SessionState =
@@ -25,9 +27,28 @@ export interface FlushRequest {
 
 export type SidebarView = 'timeline' | 'calendar';
 
+export const THEMES = ['dark', 'light'] as const;
+export type ThemeName = (typeof THEMES)[number];
+export const FONT_FAMILIES = ['sans', 'serif'] as const;
+export type FontFamilyName = (typeof FONT_FAMILIES)[number];
+export const FONT_SIZES = ['small', 'medium', 'large'] as const;
+export type FontSizeName = (typeof FONT_SIZES)[number];
+
 /** 可由 renderer 讀寫的設定。存於 userData/settings.json，不含日記資訊。 */
 export interface AppSettings {
   autoLockMinutes: number;
   sidebarOpen: boolean;
   sidebarView: SidebarView;
+  theme: ThemeName;
+  fontFamily: FontFamilyName;
+  fontSize: FontSizeName;
 }
+
+export const DEFAULT_APP_SETTINGS: AppSettings = {
+  autoLockMinutes: AUTO_LOCK_MINUTES_DEFAULT,
+  sidebarOpen: true,
+  sidebarView: 'timeline',
+  theme: 'dark',
+  fontFamily: 'sans',
+  fontSize: 'medium',
+};

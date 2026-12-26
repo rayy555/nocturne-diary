@@ -25,6 +25,8 @@ function isEnoent(err: unknown): boolean {
 export interface VaultFilesOptions {
   retryIntervalMs?: number;
   writeFile?: (targetPath: string, data: Buffer) => Promise<void>;
+  /** 等待寫入的日記有增減時呼叫，參數為目前仍在等待的 id。 */
+  onPendingChange?: (pendingEntryIds: EntryId[]) => void;
 }
 
 /**
@@ -36,6 +38,7 @@ export class VaultFiles {
   private readonly assetsDir: string;
   private readonly writeFileImpl: (targetPath: string, data: Buffer) => Promise<void>;
   private readonly retryIntervalMs: number;
+  private readonly onPendingChange?: (pendingEntryIds: EntryId[]) => void;
   private readonly fileChains = new Map<string, Promise<void>>();
   /** key = 絕對路徑，value = 最新密文。上鎖後仍保留，無須 DEK 即可重試。 */
   private readonly pendingWrites = new Map<string, Buffer>();
@@ -51,6 +54,7 @@ export class VaultFiles {
     this.assetsDir = join(vaultDir, VAULT_ASSETS_DIR);
     this.writeFileImpl = options?.writeFile ?? ((p, d) => atomicWrite(p, d));
     this.retryIntervalMs = options?.retryIntervalMs ?? DEFAULT_RETRY_INTERVAL_MS;
+    this.onPendingChange = options?.onPendingChange;
   }
 
   async ensureDirectories(): Promise<void> {
@@ -142,12 +146,12 @@ export class VaultFiles {
       try {
         await this.writeFileImpl(filePath, copy);
         this.pendingWrites.delete(filePath);
-        this.pendingEntryIds.delete(id);
+        this.setEntryPending(id, false);
         this.maybeStopRetryTimer();
         return 'disk' as const;
       } catch {
         this.pendingWrites.set(filePath, copy);
-        this.pendingEntryIds.add(id);
+        this.setEntryPending(id, true);
         this.ensureRetryTimer();
         return 'pending' as const;
       }
@@ -198,6 +202,10 @@ export class VaultFiles {
     }
   }
 
+  getPendingEntryIds(): EntryId[] {
+    return Array.from(this.pendingEntryIds);
+  }
+
   hasPendingWrites(): boolean {
     return this.pendingWrites.size > 0;
   }
@@ -222,7 +230,7 @@ export class VaultFiles {
               const name = filePath.slice(this.entriesDir.length + 1);
               const match = ENC_UUID_FILENAME_REGEX.exec(name);
               if (match?.[1] !== undefined) {
-                this.pendingEntryIds.delete(match[1]);
+                this.setEntryPending(match[1], false);
               }
             }
           } catch {
@@ -234,6 +242,17 @@ export class VaultFiles {
       return this.pendingWrites.size === 0;
     } finally {
       this.flushing = false;
+    }
+  }
+
+  private setEntryPending(id: EntryId, pending: boolean): void {
+    if (this.pendingEntryIds.has(id) === pending) return;
+    if (pending) this.pendingEntryIds.add(id);
+    else this.pendingEntryIds.delete(id);
+    try {
+      this.onPendingChange?.(this.getPendingEntryIds());
+    } catch {
+      // 通知失敗（例如視窗正在關閉）不得影響寫入結果
     }
   }
 

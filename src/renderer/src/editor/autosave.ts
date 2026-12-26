@@ -131,6 +131,13 @@ export class AutosaveController {
     return { ...this.lastSaved };
   }
 
+  /** 主行程通知這篇已從記憶體佇列寫入磁碟。期間若有新輸入，狀態不是 pending，交由後續儲存決定。 */
+  markDurable(): void {
+    if (!this.cancelled && this.status === 'pending') {
+      this.setStatus('saved');
+    }
+  }
+
   schedule(draft: DraftContent, isComposing = false): void {
     if (this.cancelled) return;
 

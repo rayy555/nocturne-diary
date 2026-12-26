@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { EntryDocument, EntrySummary } from '@shared/entry';
 import { err, ok, type Result } from '@shared/result';
+import { DEFAULT_APP_SETTINGS, type AppSettings } from '@shared/session';
 import { Journal } from '@renderer/screens/Journal';
 import { Calendar } from '@renderer/sidebar/Calendar';
 import { Timeline } from '@renderer/sidebar/Timeline';
@@ -40,8 +41,16 @@ function makeDoc(summary: EntrySummary, body = ''): EntryDocument {
   return { ...summary, body };
 }
 
+const EMAIL_RECOVERY_DISABLED = {
+  state: 'disabled' as const,
+  protectionAvailable: true,
+  maskedEmail: null,
+  codeExpiresInSeconds: null,
+  resendInSeconds: 0,
+};
+
 function mockNocturne(entriesOverrides: Record<string, unknown> = {}) {
-  let settings = { autoLockMinutes: 30, sidebarOpen: true, sidebarView: 'timeline' as const };
+  let settings: AppSettings = { ...DEFAULT_APP_SETTINGS };
   const api = {
     session: {
       onFlushRequested: vi.fn(() => () => {}),
@@ -50,6 +59,7 @@ function mockNocturne(entriesOverrides: Record<string, unknown> = {}) {
       getState: vi.fn(async () => ok({ status: 'unlocked' as const, vaultPath: 'C:/vault' })),
     },
     assets: { importImage: vi.fn() },
+    emailRecovery: { getStatus: vi.fn(async () => ok(EMAIL_RECOVERY_DISABLED)) },
     system: { openExternal: vi.fn(async () => ok(undefined)) },
     settings: {
       get: vi.fn(async () => ok(settings)),
@@ -59,7 +69,8 @@ function mockNocturne(entriesOverrides: Record<string, unknown> = {}) {
       }),
     },
     entries: {
-      list: vi.fn(async () => ok({ entries: [], unreadableCount: 0 })),
+      onPendingWritesChanged: vi.fn(() => () => {}),
+      list: vi.fn(async () => ok({ entries: [], unreadableCount: 0, pendingEntryIds: [] })),
       get: vi.fn(async () => err('NOT_FOUND', '')),
       create: vi.fn(),
       save: vi.fn(),
@@ -74,7 +85,7 @@ function mockNocturne(entriesOverrides: Record<string, unknown> = {}) {
 beforeEach(() => {
   useSessionStore.setState({
     session: { status: 'unlocked', vaultPath: 'C:/vault' },
-    settings: { autoLockMinutes: 30, sidebarOpen: true, sidebarView: 'timeline' },
+    settings: DEFAULT_APP_SETTINGS,
     bootstrapping: false,
     screenOverride: null,
     pendingSelection: null,
@@ -149,7 +160,7 @@ describe('M5 切換競態、刪除恢復、專注模式與快捷鍵', () => {
     });
 
     mockNocturne({
-      list: async () => ok({ entries: [s1, s2, s3], unreadableCount: 2 }),
+      list: async () => ok({ entries: [s1, s2, s3], unreadableCount: 2, pendingEntryIds: [] }),
       get,
     });
 
@@ -194,7 +205,7 @@ describe('M5 切換競態、刪除恢復、專注模式與快捷鍵', () => {
     );
 
     mockNocturne({
-      list: async () => ok({ entries: [s1, s2], unreadableCount: 0 }),
+      list: async () => ok({ entries: [s1, s2], unreadableCount: 0, pendingEntryIds: [] }),
       get: async (id: string) => ok(makeDoc(id === ID_1 ? s1 : s2, `body-${id}`)),
       delete: del,
       save,
@@ -237,7 +248,7 @@ describe('M5 切換競態、刪除恢復、專注模式與快捷鍵', () => {
   it('專注模式與側邊欄切換不卸載編輯器；組字中按 Esc 不離開專注模式；所有快捷鍵生效', async () => {
     const s1 = makeSummary(ID_1, '今晚', '2026-12-26T14:03:00.000Z');
     mockNocturne({
-      list: async () => ok({ entries: [s1], unreadableCount: 0 }),
+      list: async () => ok({ entries: [s1], unreadableCount: 0, pendingEntryIds: [] }),
       get: async () => ok(makeDoc(s1, '內文')),
     });
 
@@ -310,7 +321,7 @@ describe('M5 切換競態、刪除恢復、專注模式與快捷鍵', () => {
       list: async () =>
         ok({
           entries: [...docs.values()].map(toSum).sort((x, y) => (x.createdAt > y.createdAt ? -1 : 1)),
-          unreadableCount: 0,
+          unreadableCount: 0, pendingEntryIds: [],
         }),
       get: async (id: string) => {
         await gates[id];
@@ -414,7 +425,7 @@ describe('M5 切換競態、刪除恢復、專注模式與快捷鍵', () => {
 
     let slowOnce = false;
     mockNocturne({
-      list: async () => ok({ entries: [...docs.values()].map(toSum), unreadableCount: 0 }),
+      list: async () => ok({ entries: [...docs.values()].map(toSum), unreadableCount: 0, pendingEntryIds: [] }),
       get: async (id: string) => {
         const d = docs.get(id);
         const snap = d ? { ...toSum(d), body: d.body } : null;

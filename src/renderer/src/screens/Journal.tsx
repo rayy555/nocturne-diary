@@ -8,6 +8,7 @@ import { Dialog } from '../components/Dialog';
 import { Icon } from '../components/Icon';
 import { AutosaveController } from '../editor/autosave';
 import { EntryEditor, type EntryEditorHandle } from '../editor/EntryEditor';
+import { isSidebarOverlay } from '../lib/appearance';
 import { formatEntryDateLine, groupEntriesByLocalDate } from '../lib/dates';
 import { getErrorMessage } from '../lib/error-messages';
 import { Sidebar } from '../sidebar/Sidebar';
@@ -34,6 +35,7 @@ export function Journal({ vaultPath }: JournalProps) {
   const applySavedEntry = useJournalStore((s) => s.applySavedEntry);
   const removeEntryFromList = useJournalStore((s) => s.removeEntryFromList);
   const setSaveStatus = useJournalStore((s) => s.setSaveStatus);
+  const setPendingEntryIds = useJournalStore((s) => s.setPendingEntryIds);
   const setImageError = useJournalStore((s) => s.setImageError);
   const setActionError = useJournalStore((s) => s.setActionError);
   const openEntry = useJournalStore((s) => s.openEntry);
@@ -48,6 +50,8 @@ export function Journal({ vaultPath }: JournalProps) {
 
   const [focusMode, setFocusMode] = useState(false);
   const [focusTopbarVisible, setFocusTopbarVisible] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchFocusRequest, setSearchFocusRequest] = useState(0);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<{ id: EntryId; editorKey: string } | null>(null);
@@ -154,6 +158,32 @@ export function Journal({ vaultPath }: JournalProps) {
     };
   }, [moreMenuOpen]);
 
+  // 磁碟恢復、背景重試寫回後立即更新提示，不必等下一次儲存
+  useEffect(() => {
+    return window.nocturne.entries.onPendingWritesChanged(({ pendingEntryIds }) => {
+      setPendingEntryIds(pendingEntryIds);
+      const store = useJournalStore.getState();
+      const activeId = controllerRef.current?.getEntryId() ?? store.active?.id ?? null;
+      if (store.saveStatus === 'pending' && activeId !== null && !pendingEntryIds.includes(activeId)) {
+        controllerRef.current?.markDurable();
+        setSaveStatus('saved');
+      }
+    });
+  }, [setPendingEntryIds, setSaveStatus]);
+
+  // 從按鈕進入專注模式時焦點仍在頂列，頂列會因此一直顯示；把焦點交給編輯器，可以直接開始寫
+  useEffect(() => {
+    if (focusMode && !document.activeElement?.closest('.writing-pane')) {
+      editorRef.current?.focus();
+    }
+  }, [focusMode]);
+
+  // 換主題、字體或字級只改 CSS 變數；編輯器保留原狀，只需重新量測行高
+  useEffect(() => {
+    const frame = requestAnimationFrame(() => editorRef.current?.requestMeasure());
+    return () => cancelAnimationFrame(frame);
+  }, [settings?.theme, settings?.fontFamily, settings?.fontSize]);
+
   /** 共用「離開目前篇目」保護：先 flush，未存妥（衝突／錯誤）時留在原篇（A2）。 */
   const leaveCurrentEntry = useCallback(async (next: () => void | Promise<void>) => {
     const flushedOk = (await controllerRef.current?.flush()) ?? true;
@@ -161,9 +191,17 @@ export function Journal({ vaultPath }: JournalProps) {
     await next();
   }, []);
 
+  /** 視窗小於 900px 時側邊欄蓋住寫作區，選好要寫的篇目後自動收合。 */
+  const collapseOverlaySidebar = useCallback(() => {
+    if (isSidebarOverlay() && (useSessionStore.getState().settings?.sidebarOpen ?? true)) {
+      void updateSettings({ sidebarOpen: false });
+    }
+  }, [updateSettings]);
+
   /** 安全切換至指定篇目：經由 leaveCurrentEntry，等待背景圖片寫回，get 期間輸入再 flush。 */
   const handleSelectEntry = useCallback(
     (id: EntryId) => {
+      collapseOverlaySidebar();
       const currentId = controllerRef.current?.getEntryId() ?? useJournalStore.getState().active?.id;
       if (currentId === id) {
         // 點回目前篇目時作廢進行中的其他開篇請求（B2）
@@ -178,18 +216,20 @@ export function Journal({ vaultPath }: JournalProps) {
         });
       });
     },
-    [cancelPendingOpen, leaveCurrentEntry, openEntry],
+    [cancelPendingOpen, collapseOverlaySidebar, leaveCurrentEntry, openEntry],
   );
 
   const handleCreateToday = useCallback(() => {
+    collapseOverlaySidebar();
     void leaveCurrentEntry(() => openBlankDraft());
-  }, [leaveCurrentEntry, openBlankDraft]);
+  }, [collapseOverlaySidebar, leaveCurrentEntry, openBlankDraft]);
 
   const handleCreateForDate = useCallback(
     (localDate: LocalDate) => {
+      collapseOverlaySidebar();
       void leaveCurrentEntry(() => openBlankDraft(localDate));
     },
-    [leaveCurrentEntry, openBlankDraft],
+    [collapseOverlaySidebar, leaveCurrentEntry, openBlankDraft],
   );
 
   const handleToggleSidebar = useCallback(() => {
@@ -197,8 +237,23 @@ export function Journal({ vaultPath }: JournalProps) {
     void updateSettings({ sidebarOpen: nextOpen });
   }, [updateSettings]);
 
+  const handleOpenSearch = useCallback(() => {
+    setFocusMode(false);
+    setFocusTopbarVisible(false);
+    if (!(useSessionStore.getState().settings?.sidebarOpen ?? true)) {
+      void updateSettings({ sidebarOpen: true });
+    }
+    setSearchFocusRequest((n) => n + 1);
+  }, [updateSettings]);
+
+  const handleLeaveSearch = useCallback(() => {
+    collapseOverlaySidebar();
+    editorRef.current?.focus();
+  }, [collapseOverlaySidebar]);
+
   const handleChangeSidebarView = useCallback(
     (view: SidebarView) => {
+      setSearchQuery('');
       void updateSettings({ sidebarView: view, sidebarOpen: true });
     },
     [updateSettings],
@@ -275,6 +330,9 @@ export function Journal({ vaultPath }: JournalProps) {
       } else if (key === ',') {
         e.preventDefault();
         setSettingsOpen(true);
+      } else if (key === 'k') {
+        e.preventDefault();
+        handleOpenSearch();
       } else if (key === 'n') {
         e.preventDefault();
         handleCreateToday();
@@ -305,6 +363,7 @@ export function Journal({ vaultPath }: JournalProps) {
     deleteDialogOpen,
     moreMenuOpen,
     handleCreateToday,
+    handleOpenSearch,
     handleToggleSidebar,
     handleChangeSidebarView,
   ]);
@@ -531,6 +590,10 @@ export function Journal({ vaultPath }: JournalProps) {
         onCreateForDate={handleCreateForDate}
         onOpenSettings={() => setSettingsOpen(true)}
         onCloseOverlay={() => void updateSettings({ sidebarOpen: false })}
+        searchQuery={searchQuery}
+        onSearchQueryChange={setSearchQuery}
+        searchFocusRequest={searchFocusRequest}
+        onLeaveSearch={handleLeaveSearch}
       />
 
       <div className="journal-main">

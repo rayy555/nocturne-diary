@@ -18,7 +18,15 @@ test('視窗以安全設定啟動，且只暴露 window.nocturne', async () => {
         process: typeof g['process'],
       };
     });
-    expect(exposed.api).toEqual(['assets', 'entries', 'session', 'settings', 'system', 'vault']);
+    expect(exposed.api).toEqual([
+      'assets',
+      'emailRecovery',
+      'entries',
+      'session',
+      'settings',
+      'system',
+      'vault',
+    ]);
     expect(exposed.require).toBe('undefined');
     expect(exposed.process).toBe('undefined');
 

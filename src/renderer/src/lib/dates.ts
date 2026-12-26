@@ -32,6 +32,10 @@ export function getWeekdayIndex(localDate: LocalDate): number {
   return new Date(Date.UTC(year, month - 1, day)).getUTCDay();
 }
 
+export function getWeekdayName(localDate: LocalDate): string {
+  return WEEKDAYS[getWeekdayIndex(localDate)] ?? '';
+}
+
 /** 以 createdAt 加上建立當時的 tzOffsetMinutes 顯示 HH:MM，不隨目前時區漂移。 */
 export function formatEntryTime(createdAt: string, tzOffsetMinutes: number): string {
   const shifted = new Date(new Date(createdAt).getTime() + tzOffsetMinutes * 60_000);
@@ -46,7 +50,7 @@ export function formatEntryDateLine(
   tzOffsetMinutes: number,
 ): string {
   const { month, day } = parseLocalDateParts(localDate);
-  const weekday = WEEKDAYS[getWeekdayIndex(localDate)] ?? '';
+  const weekday = getWeekdayName(localDate);
   if (!createdAt) {
     return `${month} 月 ${day} 日 ${weekday}`;
   }

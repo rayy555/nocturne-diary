@@ -40,6 +40,8 @@ interface JournalStoreState {
   active: ActiveEntryDraft | null;
   saveStatus: AutosaveStatus;
   saveErrorCode: ErrorCode | null;
+  /** 已加密但仍在主行程等待寫入磁碟的日記。 */
+  pendingEntryIds: readonly EntryId[];
   imageError: string | null;
   actionError: ErrorCode | null;
 
@@ -52,6 +54,7 @@ interface JournalStoreState {
   applySavedEntry(entry: EntrySummary, editorKey?: string): void;
   removeEntryFromList(id: EntryId): void;
   setSaveStatus(status: AutosaveStatus, errorCode?: ErrorCode): void;
+  setPendingEntryIds(ids: readonly EntryId[]): void;
   setImageError(message: string | null): void;
   setActionError(code: ErrorCode | null): void;
   reset(): void;
@@ -92,6 +95,9 @@ function blankActive(localDate: LocalDate): ActiveEntryDraft {
   };
 }
 
+/** 每次收到待寫清單通知時遞增，用來判斷 list 的結果是否已過期。 */
+let pendingVersion = 0;
+
 export const useJournalStore = create<JournalStoreState>((set, get) => ({
   entries: [],
   unreadableCount: 0,
@@ -100,11 +106,13 @@ export const useJournalStore = create<JournalStoreState>((set, get) => ({
   active: null,
   saveStatus: 'idle',
   saveErrorCode: null,
+  pendingEntryIds: [],
   imageError: null,
   actionError: null,
 
   async loadInitial() {
     openRequestSeq += 1;
+    const pendingVersionBefore = pendingVersion;
     set({ loading: true, loadError: null, imageError: null, actionError: null });
     const listRes = await window.nocturne.entries.list();
     if (!listRes.ok) {
@@ -120,6 +128,10 @@ export const useJournalStore = create<JournalStoreState>((set, get) => ({
     }
 
     const { entries, unreadableCount } = listRes.value;
+    // 載入途中若已收到更新的通知，以通知為準
+    if (pendingVersion === pendingVersionBefore) {
+      set({ pendingEntryIds: listRes.value.pendingEntryIds });
+    }
     const today = getTodayLocalDate();
     const todayLatest = entries.find((e) => e.localDate === today);
 
@@ -141,7 +153,7 @@ export const useJournalStore = create<JournalStoreState>((set, get) => ({
         loading: false,
         loadError: null,
         active: docToActive(docRes.value),
-        saveStatus: 'saved',
+        saveStatus: get().pendingEntryIds.includes(todayLatest.id) ? 'pending' : 'saved',
         saveErrorCode: null,
       });
       return;
@@ -202,7 +214,7 @@ export const useJournalStore = create<JournalStoreState>((set, get) => ({
         loadError: null,
         actionError: null,
         active: docToActive(docRes.value),
-        saveStatus: 'saved',
+        saveStatus: get().pendingEntryIds.includes(id) ? 'pending' : 'saved',
         saveErrorCode: null,
         imageError: null,
       });
@@ -284,6 +296,11 @@ export const useJournalStore = create<JournalStoreState>((set, get) => ({
     });
   },
 
+  setPendingEntryIds(pendingEntryIds) {
+    pendingVersion += 1;
+    set({ pendingEntryIds });
+  },
+
   setImageError(imageError) {
     set({ imageError });
   },
@@ -302,6 +319,7 @@ export const useJournalStore = create<JournalStoreState>((set, get) => ({
       active: null,
       saveStatus: 'idle',
       saveErrorCode: null,
+      pendingEntryIds: [],
       imageError: null,
       actionError: null,
     });

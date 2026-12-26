@@ -72,6 +72,8 @@ const orderedListMark = Decoration.mark({ class: 'cm-md-ordered-mark' });
 const remoteImageMark = Decoration.mark({ class: 'cm-md-link cm-md-remote-image' });
 const quoteLineDeco = Decoration.line({ class: 'cm-md-quote' });
 const codeBlockLineDeco = Decoration.line({ class: 'cm-md-codeblock' });
+const codeBlockStartLineDeco = Decoration.line({ class: 'cm-md-codeblock-start' });
+const codeBlockEndLineDeco = Decoration.line({ class: 'cm-md-codeblock-end' });
 const hiddenFenceLineDeco = Decoration.line({ class: 'cm-md-fence-hidden' });
 const headingLineDecos: Record<string, Decoration> = {
   ATXHeading1: Decoration.line({ class: 'cm-md-h1' }),
@@ -281,6 +283,8 @@ export function buildLivePreviewDecorations(
           const startLine = state.doc.lineAt(node.from).number;
           const endLine = state.doc.lineAt(node.to).number;
           const inside = selectionTouches(state, node.from, node.to);
+          let firstShown = -1;
+          let lastShown = -1;
           for (let ln = startLine; ln <= endLine; ln++) {
             const line = state.doc.line(ln);
             const isFenceLine =
@@ -291,7 +295,14 @@ export function buildLivePreviewDecorations(
             } else if (!decoratedCodeLines.has(ln)) {
               decoratedCodeLines.add(ln);
               items.push(codeBlockLineDeco.range(line.from));
+              if (firstShown === -1) firstShown = line.from;
+              lastShown = line.from;
             }
+          }
+          // 圓角只加在實際顯示的第一行與最後一行（圍欄行可能被隱藏）
+          if (firstShown !== -1) {
+            items.push(codeBlockStartLineDeco.range(firstShown));
+            items.push(codeBlockEndLineDeco.range(lastShown));
           }
           return false;
         }

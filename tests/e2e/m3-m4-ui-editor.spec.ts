@@ -42,6 +42,8 @@ async function createVaultThroughUi(
   await page.locator('#confirm-group-input').fill(groupVal);
   await page.getByRole('checkbox').check();
   await page.getByRole('button', { name: '建立日記庫' }).click();
+  // 第 5 步（選填）：Gmail 重設可以跳過
+  await page.getByRole('button', { name: '先跳過' }).click();
 
   await expect(page.getByLabel('篇名')).toBeVisible();
   return recoveryKey;
@@ -385,7 +387,8 @@ test('A6、A8：圖片完成不搶游標；組字後點核取方塊與粗體即�
 
     // A6：組字後點核取方塊只改該字元，組字輸入粗體後立即套用樣式
     await p.keyboard.press('Control+n');
-    await expect(p.getByLabel('篇名')).toHaveValue('');
+    // 兩篇的篇名都是空的，必須以內文確認已切到新的一篇，否則會打進還在存檔的舊篇
+    await expect(p.locator('.cm-content')).not.toContainText('BBBB');
     await p.locator('.cm-content').click();
     await p.keyboard.insertText('XY\n\n- [ ] task\n\nend');
     await p.locator('.cm-line').first().click();
@@ -403,6 +406,7 @@ test('A6、A8：圖片完成不搶游標；組字後點核取方塊與粗體即�
       .toBe('你好XY\n\n- [x] task\n\nend');
 
     await p.keyboard.press('Control+n');
+    await expect(p.locator('.cm-content')).not.toContainText('task');
     await p.locator('.cm-content').click();
     await p.keyboard.type('**');
     await p.keyboard.type('**');

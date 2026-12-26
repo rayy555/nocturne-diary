@@ -1,7 +1,9 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { PASSWORD_MIN_LENGTH } from '@shared/constants';
+import type { SessionState } from '@shared/session';
 import type { PreparedVault, VaultSelection } from '@shared/vault';
 import { Button } from '../components/Button';
+import { EmailRecoveryPanel } from '../components/EmailRecoveryPanel';
 import { Icon } from '../components/Icon';
 import { PasswordField } from '../components/PasswordField';
 import { getErrorMessage } from '../lib/error-messages';
@@ -11,7 +13,7 @@ interface CreateVaultProps {
   initialSelection: VaultSelection;
 }
 
-type Step = 1 | 2 | 3 | 4;
+type Step = 1 | 2 | 3 | 4 | 5;
 
 export function CreateVault({ initialSelection }: CreateVaultProps) {
   const setSession = useSessionStore((s) => s.setSession);
@@ -25,6 +27,9 @@ export function CreateVault({ initialSelection }: CreateVaultProps) {
   const [copied, setCopied] = useState(false);
   const [confirmGroupValue, setConfirmGroupValue] = useState('');
   const [savedChecked, setSavedChecked] = useState(false);
+  /** 日記庫已建立且主行程已解鎖；使用者完成或跳過第 5 步後才進入主畫面。 */
+  const [created, setCreated] = useState<SessionState | null>(null);
+  const [emailEnabled, setEmailEnabled] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -37,6 +42,14 @@ export function CreateVault({ initialSelection }: CreateVaultProps) {
       setConfirmGroupValue('');
     };
   }, []);
+
+  // 第 5 步時主行程已是解鎖狀態，上鎖或關閉會等 renderer 回報；這裡沒有草稿，直接回報完成
+  useEffect(() => {
+    if (created === null) return;
+    return window.nocturne.session.onFlushRequested((req) => {
+      void window.nocturne.session.flushComplete(req.requestId);
+    });
+  }, [created]);
 
   const handleChangeDirectory = async () => {
     if (busy) return;
@@ -119,7 +132,8 @@ export function CreateVault({ initialSelection }: CreateVaultProps) {
       }
       setPrepared(null);
       setConfirmGroupValue('');
-      setSession(res.value);
+      setCreated(res.value);
+      setStep(5);
     } finally {
       setBusy(false);
     }
@@ -129,8 +143,10 @@ export function CreateVault({ initialSelection }: CreateVaultProps) {
     <main className="center-screen">
       <section className="card card--wizard">
         <div className="wizard-header">
-          <span className="wizard-step">步驟 {step} / 4</span>
-          <h1 className="card__title">建立新的日記庫</h1>
+          <span className="wizard-step">步驟 {step} / 5{step === 5 && '（選填）'}</span>
+          <h1 className="card__title">
+            {step === 5 ? '日記庫已建立' : '建立新的日記庫'}
+          </h1>
         </div>
 
         {step === 1 && (
@@ -203,7 +219,7 @@ export function CreateVault({ initialSelection }: CreateVaultProps) {
         {step === 3 && prepared && (
           <div className="stack stack--md">
             <p className="card__desc">
-              忘記主密碼時，這是唯一的救回方式。它只會顯示這一次，請抄下來，放在電腦以外的地方。
+              忘記主密碼、換電腦或重灌 Windows 時，都要靠它救回日記。它只會顯示這一次，請抄下來，放在電腦以外的地方。
             </p>
 
             <div className="recovery-box" data-testid="recovery-key-display">
@@ -299,6 +315,23 @@ export function CreateVault({ initialSelection }: CreateVaultProps) {
               </Button>
             </div>
           </form>
+        )}
+
+        {step === 5 && created && (
+          <div className="stack stack--md">
+            <p className="card__desc">
+              忘記主密碼時，也可以寄驗證碼到你的 Gmail 來重設；日記與金鑰都不會寄出。先跳過也沒關係，之後能在「設定」啟用。
+            </p>
+            <EmailRecoveryPanel hideIntro onEnabled={() => setEmailEnabled(true)} />
+            <div className="row row--end">
+              <Button
+                variant={emailEnabled ? 'primary' : 'secondary'}
+                onClick={() => setSession(created)}
+              >
+                {emailEnabled ? '開始寫日記' : '先跳過'}
+              </Button>
+            </div>
+          </div>
         )}
       </section>
     </main>

@@ -8,6 +8,7 @@ import { AppFailure } from '../../src/main/app-error';
 import { createIpcDispatcher, type IpcHandlerMap } from '../../src/main/ipc/register';
 import { createAssetProtocolHandler } from '../../src/main/protocol/asset-protocol';
 import { VaultSetupService, type ClipboardAdapter } from '../../src/main/session/vault-setup';
+import { DEFAULT_APP_SETTINGS } from '@shared/session';
 import { SettingsStore } from '../../src/main/settings/settings-store';
 import { AssetRepository } from '../../src/main/vault/asset-repository';
 import { VaultFiles } from '../../src/main/vault/vault-files';
@@ -72,6 +73,21 @@ describe('vault-location 路徑規則', () => {
     await writeFile(join(existingDir, VAULT_META_FILE), '{}', 'utf8');
     const rExisting = await resolveVaultLocation(existingDir, projectRoot);
     expect(rExisting.kind).toBe('existing');
+  });
+
+  it('不得在安裝資料夾內建立新日記庫（含資料夾本身與子資料夾），但既有的仍可開啟', async () => {
+    const installDir = await makeTempDir();
+    const inner = join(installDir, 'diary');
+    await mkdir(inner);
+    for (const dir of [installDir, inner]) {
+      await expect(resolveVaultLocation(dir, projectRoot, installDir)).rejects.toMatchObject({
+        code: 'VAULT_PATH_FORBIDDEN',
+      });
+    }
+    await writeFile(join(inner, VAULT_META_FILE), '{}', 'utf8');
+    expect((await resolveVaultLocation(inner, projectRoot, installDir)).kind).toBe('existing');
+    const outside = await makeTempDir();
+    expect((await resolveVaultLocation(outside, projectRoot, installDir)).kind).toBe('empty');
   });
 });
 
@@ -261,6 +277,9 @@ describe('SettingsStore（含 B8）', () => {
       autoLockMinutes: 30,
       sidebarOpen: true,
       sidebarView: 'timeline',
+      theme: 'dark',
+      fontFamily: 'sans',
+      fontSize: 'medium',
     });
     expect(store.getDeviceId()).toMatch(/^[0-9a-f-]{36}$/);
 
@@ -333,15 +352,23 @@ describe('IPC Dispatcher 驗證與錯誤遮蔽', () => {
       'session:change-password': noop,
       'session:reset-password': noop,
       'session:flush-complete': () => undefined,
+      'email-recovery:get-status': noop,
+      'email-recovery:send-test': noop,
+      'email-recovery:enable': noop,
+      'email-recovery:disable': noop,
+      'email-recovery:request-code': noop,
+      'email-recovery:reset-password': noop,
       'entries:list': noop,
       'entries:get': noop,
       'entries:create': noop,
       'entries:save': noop,
       'entries:delete': noop,
+      'entries:search': noop,
       'assets:import-image': noop,
-      'settings:get': () => ({ autoLockMinutes: 30, sidebarOpen: true, sidebarView: 'timeline' }),
+      'settings:get': () => ({ ...DEFAULT_APP_SETTINGS }),
       'settings:update': noop,
       'system:open-external': noop,
+      'system:copy-vault-path': noop,
       ...overrides,
     };
   }
