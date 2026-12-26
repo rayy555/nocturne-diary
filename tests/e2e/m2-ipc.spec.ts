@@ -30,9 +30,15 @@ interface E2eNocturneApi {
     flushComplete(requestId: string): Promise<E2eResult<void>>;
   };
   entries: {
-    list(): Promise<E2eResult<{ entries: unknown[]; unreadableCount: number }>>;
+    list(): Promise<E2eResult<{ entries: Array<{ id: string }>; unreadableCount: number }>>;
     get(id: string): Promise<E2eResult<{ id: string; title: string; body: string }>>;
     create(input: { title: string; body: string }): Promise<E2eResult<{ entry: { id: string } }>>;
+    save(input: {
+      id: string;
+      baseRevision: number;
+      title: string;
+      body: string;
+    }): Promise<E2eResult<{ entry: { id: string; revision: number } }>>;
   };
   assets: {
     importImage(input: {

@@ -55,9 +55,35 @@ const entryPayloadSchema = z
 
 type StoredEntryPayload = EntryPayload & Record<string, unknown>;
 
+const KNOWN_PAYLOAD_KEYS = new Set([
+  'schema',
+  'id',
+  'localDate',
+  'createdAt',
+  'tzOffsetMinutes',
+  'updatedAt',
+  'revision',
+  'deviceId',
+  'deletedAt',
+  'title',
+  'body',
+]);
+
+function extractUnknownFields(payload: StoredEntryPayload): Record<string, unknown> {
+  const extra: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(payload)) {
+    if (!KNOWN_PAYLOAD_KEYS.has(key)) {
+      extra[key] = value;
+    }
+  }
+  return extra;
+}
+
 interface IndexedEntry {
   summary: EntrySummary;
   assetIds: Set<AssetId>;
+  /** 保留 v2 未知頂層欄位（不含 title/body），讓磁碟暫時拔除時仍可組出完整密文進入佇列（A1）。 */
+  unknownFields: Record<string, unknown>;
 }
 
 function formatLocalDate(date: Date): LocalDate {
@@ -181,6 +207,7 @@ export class EntryRepository {
           this.index.set(id, {
             summary: toSummary(payload, assetIds),
             assetIds,
+            unknownFields: extractUnknownFields(payload),
           });
         } catch {
           this.unreadableCount += 1;
@@ -253,7 +280,7 @@ export class EntryRepository {
 
     const assetIds = new Set(extractAssetIds(payload.body));
     const summary = toSummary(payload, assetIds);
-    this.index.set(id, { summary, assetIds });
+    this.index.set(id, { summary, assetIds, unknownFields: {} });
 
     return { entry: { ...summary }, durability };
   }
@@ -273,8 +300,32 @@ export class EntryRepository {
         throw new AppFailure('REVISION_CONFLICT', 'Entry revision conflict');
       }
 
-      // 讀出既有檔案以原樣保留 v2 可能加入的未知頂層欄位（CRYPTO_STORAGE §4.1）
-      const existing = await this.readAndDecrypt(input.id);
+      // 讀出既有檔案以原樣保留 v2 未知頂層欄位；若外接硬碟暫時拔除（NOT_FOUND/IO_ERROR），
+      // 改用索引中繼資料與已保留的未知欄位組出 payload，讓 writeEntry 進入密文重試佇列（A1/A14）。
+      let existing: StoredEntryPayload;
+      try {
+        existing = await this.readAndDecrypt(input.id);
+      } catch (err) {
+        if (err instanceof AppFailure && (err.code === 'NOT_FOUND' || err.code === 'IO_ERROR')) {
+          existing = {
+            ...indexed.unknownFields,
+            schema: 1,
+            id: indexed.summary.id,
+            localDate: indexed.summary.localDate,
+            createdAt: indexed.summary.createdAt,
+            tzOffsetMinutes: indexed.summary.tzOffsetMinutes,
+            updatedAt: indexed.summary.updatedAt,
+            revision: indexed.summary.revision,
+            deviceId: this.deviceId,
+            deletedAt: null,
+            title: '',
+            body: '',
+          };
+        } else {
+          throw err;
+        }
+      }
+      // 必須在 try 之外檢查：tombstone 的 NOT_FOUND 不是讀檔失敗，不得走退回路徑而讓日記復活
       if (existing.deletedAt !== null) {
         throw new AppFailure('NOT_FOUND', 'Entry has been deleted');
       }
@@ -297,7 +348,11 @@ export class EntryRepository {
 
       const assetIds = new Set(extractAssetIds(nextPayload.body));
       const summary = toSummary(nextPayload, assetIds);
-      this.index.set(input.id, { summary, assetIds });
+      this.index.set(input.id, {
+        summary,
+        assetIds,
+        unknownFields: extractUnknownFields(nextPayload),
+      });
 
       return { entry: { ...summary }, durability };
     });

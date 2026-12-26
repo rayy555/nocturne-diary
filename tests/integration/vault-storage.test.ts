@@ -498,4 +498,78 @@ describe('EntryRepository & AssetRepository CRUD、刪除、孤兒清理與完�
     // unreadableCount > 0，圖片必須保留不刪除
     expect((await assets.read(img2.id)).meta.id).toBe(img2.id);
   });
+
+  it('A1：資料夾暫時消失時 save() 不因讀檔 NOT_FOUND 失敗，保留未知欄位並進入密文佇列', async () => {
+    const root = await makeTempDir();
+    const vaultDir = join(root, 'vault');
+    const goneDir = join(root, 'vault-gone');
+    const dek = randomBytes(32);
+    const vaultFiles = new VaultFiles(vaultDir, { retryIntervalMs: 60_000 });
+    await vaultFiles.ensureDirectories();
+
+    const repo = new EntryRepository({ vaultFiles, dek, deviceId: 'dev-1' });
+    const created = await repo.create({ title: '原標', body: '原內文' });
+
+    // 寫入未知欄位後重新 load 進索引
+    const rawFile = await vaultFiles.readEntry(created.entry.id);
+    const decrypted = JSON.parse(
+      openEnvelope({ kind: 'entry', id: created.entry.id, dek, file: rawFile }).toString('utf8'),
+    ) as Record<string, unknown>;
+    decrypted['mood'] = 'serene';
+    await vaultFiles.writeEntry(
+      created.entry.id,
+      sealEnvelope({
+        kind: 'entry',
+        id: created.entry.id,
+        dek,
+        plaintext: Buffer.from(JSON.stringify(decrypted), 'utf8'),
+      }),
+    );
+
+    const repo2 = new EntryRepository({ vaultFiles, dek, deviceId: 'dev-1' });
+    await repo2.load();
+
+    // 模擬外接硬碟拔除（整座資料夾消失）
+    await rename(vaultDir, goneDir);
+    const pendingRes = await repo2.save({
+      id: created.entry.id,
+      baseRevision: 1,
+      title: '拔除後續寫',
+      body: 'after-unplug',
+    });
+    expect(pendingRes.durability).toBe('pending');
+    expect(vaultFiles.hasPendingWrites()).toBe(true);
+
+    // 接回硬碟並 flush，確認新內容與未知欄位都落檔
+    await rename(goneDir, vaultDir);
+    expect(await vaultFiles.flushPendingWrites()).toBe(true);
+
+    const afterRaw = await readFile(vaultFiles.entryPath(created.entry.id));
+    const afterObj = JSON.parse(
+      openEnvelope({ kind: 'entry', id: created.entry.id, dek, file: afterRaw }).toString('utf8'),
+    ) as Record<string, unknown>;
+    expect(afterObj['body']).toBe('after-unplug');
+    expect(afterObj['mood']).toBe('serene');
+    vaultFiles.stopRetryTimer();
+  });
+
+  it('磁碟上已是 tombstone 時 save() 回傳 NOT_FOUND，不得讓已刪除的日記復活', async () => {
+    const root = await makeTempDir();
+    const dek = randomBytes(32);
+    const vaultFiles = new VaultFiles(join(root, 'vault'));
+    await vaultFiles.ensureDirectories();
+    const stale = new EntryRepository({ vaultFiles, dek, deviceId: 'dev-1' });
+    const { entry } = await stale.create({ title: '標', body: '內文' });
+
+    // 另一個實例（例如另一台裝置）刪除同一篇，stale 的索引仍認為它存在
+    const other = new EntryRepository({ vaultFiles, dek, deviceId: 'dev-2' });
+    await other.load();
+    await other.delete(entry.id);
+    const tombstone = await readFile(vaultFiles.entryPath(entry.id));
+
+    await expect(
+      stale.save({ id: entry.id, baseRevision: 1, title: '標', body: '復活' }),
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    expect((await readFile(vaultFiles.entryPath(entry.id))).equals(tombstone)).toBe(true);
+  });
 });
