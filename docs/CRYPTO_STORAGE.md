@@ -1,0 +1,261 @@
+# 加密與儲存設計
+
+本文件定義磁碟格式，優先於程式碼。型別見 `src/shared/vault.ts`、`src/shared/entry.ts`，常數見 `src/shared/constants.ts`，固定測試向量見 `tests/fixtures/crypto-vectors.json`。
+
+## 1. 威脅模型
+
+**保護**：取得 Vault 資料夾的人（遺失的筆電、雲端硬碟、備份、自架伺服器）無法讀取或悄悄竄改日記與圖片內容。
+
+**不保護**，且不應在 UI 中暗示有保護：
+
+- 解鎖期間，本機上的惡意程式、鍵盤側錄或螢幕擷取。
+- 作業系統的分頁檔、休眠檔、當機傾印。JavaScript 字串無法主動清零，請搭配 BitLocker 等全碟加密。
+- 檔案數量、約略大小與修改時間。
+- 把單一檔案換回它自己較舊的合法版本（rollback）。GCM 只能證明內容由持有金鑰者寫出，不能證明它是最新版。
+- 舊密碼外洩且對方留有舊的 `vault.meta.json`。改密碼不會更換 DEK，對方仍能用舊檔解出同一把 DEK。更換 DEK 需重加密全部檔案，列為 v2。
+
+## 2. Vault 目錄
+
+```
+<Vault>/
+├─ vault.meta.json          唯一的明文檔：金鑰槽，不含日記資訊
+├─ vault.meta.backup.json   內容相同的備份
+├─ entries/<uuid>.enc       每篇日記一檔（刪除後為 tombstone）
+└─ assets/<uuid>.enc        每張圖片一檔，寫入後不再變更
+```
+
+- UUID 為 `crypto.randomUUID()` 產生的 v4，小寫。檔名不含日期或標題。
+- 掃描時只接受檔名完全符合 `<uuid v4>.enc` 的一般檔案。暫存檔（`.tmp`）、雲端硬碟產生的衝突副本、其他檔案一律略過，**不得刪除**。
+- App 設定存於 `userData/settings.json`（Vault 路徑、`deviceId`、閒置分鐘數、側邊欄狀態、視窗位置），不放 Vault，也不含日記資訊。
+
+### 可以建立 Vault 的位置
+
+| 所選資料夾 | 行為 |
+| --- | --- |
+| 含 `vault.meta.json` 或其備份 | 視為既有 Vault |
+| 空的 | 直接在此建立 |
+| 非空 | 改於其下的 `Nocturne/` 建立；若 `Nocturne/` 已存在且非空，套用本表第一列，否則拒絕（`VAULT_PATH_FORBIDDEN`） |
+| 位於 `app.getAppPath()` 內，或任一上層目錄的 `package.json` 其 `name` 為 `nocturne-diary` | 拒絕，`VAULT_PATH_FORBIDDEN` |
+
+判斷前先以 `fs.realpath` 解析，避免經由 symlink 或 junction 繞過。一般 Git repo 不拒絕，因為使用者可能刻意用 Git 同步 Vault。
+
+## 3. 金鑰階層
+
+```
+主密碼 ──NFKC→UTF-8──► scrypt(salt₁) ─► KEK₁ ─┐
+                                              ├─ AES-256-GCM 包裹 ─► DEK（隨機 256 bit）
+恢復金鑰 ──20 bytes──► scrypt(salt₂) ─► KEK₂ ─┘                        │
+                                                                       ▼
+                                                entries/*.enc、assets/*.enc（每次寫入新 IV）
+```
+
+- **DEK**：建立 Vault 時以 `randomBytes(32)` 產生，生命週期內不變。
+- **KEK**：只在包裹或解開 DEK 的當下存在，使用後立即 `fill(0)`。
+- 兩個金鑰槽各自使用獨立的 salt 與 IV。
+
+### 3.1 scrypt
+
+| 參數 | 值 |
+| --- | --- |
+| N / r / p | `2^17` / 8 / 1，輸出 32 bytes，salt 16 bytes |
+| `maxmem` | 必須明確設為 `256 * N * r`；Node 預設值會以 `ERR_CRYPTO_INVALID_SCRYPT_PARAMS` 失敗（已在 Electron 45 驗證） |
+| 耗時 | 本機 Electron 45 實測約 1.2 秒；使用非同步 `crypto.scrypt`，不得用 `scryptSync` 阻塞主行程 |
+| 讀取時的範圍 | N 為 2 的次方且介於 `2^15`–`2^20`，r = 8，1 ≤ p ≤ 4；超出回傳 `VAULT_META_CORRUPT`，且必須在執行 KDF **之前**檢查 |
+
+單元與整合測試可注入 `N = 2^15` 以加快速度，產品程式碼一律使用 `SCRYPT_DEFAULT`。
+
+### 3.2 主密碼
+
+- 先做 Unicode NFKC 正規化再轉 UTF-8，避免不同輸入法產生的全形、組合字造成無法解鎖。不 trim、不轉大小寫。
+- 正規化後長度 8–1024 個 code point。不強制混合字元種類，UI 建議使用一句話。
+
+### 3.3 離線恢復金鑰
+
+- 主體為 `randomBytes(20)`（160 bit），以 Crockford Base32（`0123456789ABCDEFGHJKMNPQRSTVWXYZ`，MSB 優先）編為 32 字元。
+- 校驗碼為 `SHA-256(主體)` 的前 20 bit，編為 4 字元。它只出現在使用者抄下的字串中，**不寫入磁碟**。
+- 顯示為 9 組 × 4 字元，以 `-` 分隔。
+- 解析時：移除空白與連字號、轉大寫，`O→0`、`I→1`、`L→1`；長度、字元或校驗碼不符回傳 `RECOVERY_KEY_MALFORMED`（抄錯），格式正確但解不開回傳 `RECOVERY_KEY_MISMATCH`（不是這個 Vault 的）。
+- scrypt 的輸入是 20 bytes 主體，不是格式化後的字串。
+
+### 3.4 `vault.meta.json`
+
+```jsonc
+{
+  "format": "nocturne-vault",
+  "version": 1,
+  "vaultId": "0d9f4c1a-2b3c-4d5e-8f60-718293a4b5c6",
+  "createdAt": "2026-12-26T14:00:00.000Z",
+  "cipher": "aes-256-gcm",
+  "keySlots": {
+    "password": {
+      "type": "password",
+      "kdf": { "name": "scrypt", "N": 131072, "r": 8, "p": 1, "salt": "<base64 16B>" },
+      "wrappedDek": { "iv": "<base64 12B>", "ciphertext": "<base64 32B>", "tag": "<base64 16B>" },
+      "updatedAt": "2026-12-26T14:00:00.000Z"
+    },
+    "recovery": { "type": "recovery", "...": "結構相同" }
+  }
+}
+```
+
+包裹 DEK 時的 AAD 為下列 UTF-8 字串，把金鑰槽綁定到 Vault、用途與 KDF 參數：
+
+```
+nocturne-vault:1:<vaultId>:<password|recovery>:scrypt:<N>:<r>:<p>:<salt base64>
+```
+
+GCM 認證失敗即代表密碼或恢復金鑰錯誤，不另存密碼雜湊或驗證值。讀取時以 zod 驗證結構與解碼後長度；`version` 大於 1 回傳 `UNSUPPORTED_VERSION`。
+
+**寫入順序**（遺失 meta 等於遺失全部日記，因此不可省略）：
+
+1. 原子寫入 `vault.meta.json`。
+2. 讀回並用新的 KEK 實際解開 DEK，確認與記憶體中的 DEK 相同。
+3. 成功後才原子寫入 `vault.meta.backup.json`。備份也必須更新，否則舊密碼仍可透過備份檔解鎖。
+
+讀取時若主檔不存在、JSON 損毀或結構不符，改用備份；成功解鎖後以備份修復主檔。`UNSUPPORTED_VERSION` 不得退回備份。
+
+### 3.5 流程
+
+| 流程 | 步驟 |
+| --- | --- |
+| 建立 | `prepare`：在記憶體產生 vaultId、DEK、恢復金鑰與兩個槽，回傳恢復金鑰 → 使用者抄寫並輸入指定的一組 → `commit`：建立目錄與 meta，進入解鎖狀態。`commit` 前磁碟上沒有任何東西 |
+| 解鎖 | 讀 meta → 檢查 KDF 參數 → scrypt → 解開 DEK → 掃描 `entries/` 建立索引 |
+| 改密碼 | 以目前密碼解開 DEK（即使已解鎖仍須驗證）→ 新 salt、新 IV 重新包裹 `password` 槽 → 依寫入順序存檔。日記檔不變 |
+| 忘記密碼 | 以恢復金鑰解開 DEK → 重新包裹 `password` 槽 → 進入解鎖狀態。`recovery` 槽不變，原恢復金鑰持續有效 |
+
+`prepare` 的暫存狀態在 10 分鐘後、視窗關閉、或再次 `prepare` 時清零並失效，之後的 `commit` 回傳 `SETUP_EXPIRED`。確認組別輸入錯誤不使其失效，可重試。
+
+## 4. `.enc` 封裝格式（version 1）
+
+| 位移 | 長度 | 欄位 |
+| --- | --- | --- |
+| 0 | 4 | magic，ASCII `NOCT` |
+| 4 | 1 | 格式版本 `0x01` |
+| 5 | 1 | kind：`0x01` 日記、`0x02` 圖片 |
+| 6 | 2 | flags，固定 `0x0000`；非零回傳 `UNSUPPORTED_VERSION` |
+| 8 | 16 | UUID 的原始 bytes，必須與檔名相同 |
+| 24 | 12 | IV，每次寫入以 `randomBytes(12)` 重新產生 |
+| 36 | n | 密文 |
+| 36 + n | 16 | GCM tag |
+
+- **AAD 為完整的 36 bytes 表頭**，因此改檔名、對調兩篇檔案、把圖片當日記，都會認證失敗。
+- `authTagLength` 必須明確設為 16，檔案短於 52 bytes 直接拒絕。
+- `decipher.final()` 成功前，不得使用或回傳任何明文。
+- 同一把 DEK 下的隨機 96-bit IV 上限為 2³² 次寫入；每秒存一次可用逾百年，不需額外處理。
+
+### 4.1 日記 payload
+
+明文為 UTF-8 JSON，欄位見 `EntryPayload`。規則：
+
+- `localDate` 在建立時由當地日期決定，之後不隨時區改變。從日曆補寫時採指定日期。
+- `revision` 從 1 開始，每次寫入（含刪除）加 1。
+- **保留未知欄位**：v2 可能加入心情、標籤等頂層欄位。v1 讀到不認識的欄位時，改寫該篇必須原樣帶回。
+- `schema` 大於 1 時計入 `unreadableCount`，不得改寫。
+
+### 4.2 圖片 payload
+
+```
+[u32 big-endian：JSON 長度][AssetMeta JSON（UTF-8）][WebP bytes]
+```
+
+JSON 長度上限 4 KiB，超出視為格式錯誤。
+
+## 5. 寫入、刪除與失敗處理
+
+### 5.1 原子寫入
+
+於同一目錄寫入 `<目標>.<隨機>.tmp` → `fsync` → `rename` 覆蓋。Windows 上防毒或同步軟體可能短暫鎖檔，`rename` 遇 `EPERM`、`EACCES`、`EBUSY` 時以 50、100、200、400、800 ms 重試；仍失敗則刪除自己建立的暫存檔並回報 `IO_ERROR`。
+
+同一個檔案的寫入必須依序執行，不同檔案可並行。
+
+### 5.2 磁碟暫時無法寫入
+
+外接硬碟拔除時，不能同時要求「準時上鎖」與「不遺失文字」而把明文留在記憶體。做法：
+
+- 內容在寫檔前就已加密。寫入失敗時，`VaultFiles` 把**密文**留在記憶體佇列（每個檔案只留最新版），索引照常更新，並回傳 `durability: 'pending'`。
+- 每 10 秒重試一次。讀取時佇列優先於磁碟。
+- 密文不需要 DEK 就能重試，因此上鎖後佇列仍保留。
+- 關閉 App 時若佇列仍非空，顯示系統對話框，由使用者選擇「繼續等待」或「放棄未寫入的內容並離開」。
+
+### 5.3 刪除
+
+- 刪除日記是以 tombstone 覆寫同一檔案：`deletedAt` 設為現在，`title` 與 `body` 清為空字串，未知欄位一併移除。未來同步需要它，否則其他裝置會把已刪除的日記帶回來。
+- tombstone 寫入成功後，刪除**只被這一篇引用**的圖片檔。
+- 覆寫不保證 SSD 或雲端歷史版本中的舊密文消失，但它們仍是密文。
+
+### 5.4 孤兒圖片
+
+編輯時移除圖片不立即刪檔，否則 `Ctrl+Z` 會得到破圖。每次解鎖建立索引後才清理，且必須**同時**符合：沒有任何日記引用、檔案修改時間超過 7 天、`unreadableCount` 為 0。任何一篇無法解密時完全跳過清理，因為無從得知它引用了哪些圖片。
+
+## 6. 記憶體與上鎖
+
+### 6.1 上鎖順序
+
+1. 進入 `locking`，發出 `session:flush-requested`。此時仍接受 `entries:*` 與 `assets:*`，讓草稿存得進來；其他會改變狀態的請求回傳 `BUSY`。
+2. 等待 renderer 儲存草稿並回報，上限 3 秒；逾時照樣上鎖。
+3. 拒絕所有新的內容請求（`LOCKED`），等待進行中的讀寫完成。
+4. 對 DEK `fill(0)`，捨棄索引與所有解密內容的參照。
+5. `webContents.reload()`，renderer 從鎖定畫面重新開始。
+
+**第 5 步不可省略。** 實測顯示：主行程停止提供圖片後，同一個 renderer 仍會從記憶體快取顯示已解密的圖片；reload 後才會重新請求並被拒絕。reload 也一併清掉編輯器、復原歷史與 React 狀態中的明文。
+
+### 6.2 觸發條件
+
+- `Ctrl+L`（macOS 為 `Cmd+L`）：在主行程的 `before-input-event` 處理，即使 renderer 停止回應仍有效。
+- 介面上的上鎖按鈕。
+- 閒置：以主行程 `webContents` 的 `input-event` 計算，**不是**系統閒置時間；使用者在別的程式工作 30 分鐘，日記也應上鎖。
+- 系統從睡眠恢復（`powerMonitor` 的 `resume`）：立即依時鐘時間檢查，不等計時器。
+
+閒置以 `Date.now()` 的差值判斷，每 15 秒檢查一次，不依賴單一長計時器。偵測到時鐘倒退時，把最後活動時間重設為現在。
+
+### 6.3 安全不變量
+
+實作與驗收都以此為準，任何一條不成立即為阻擋性缺陷：
+
+| # | 不變量 |
+| --- | --- |
+| S1 | 日記內容、標題、圖片的明文不寫入磁碟任何位置，包括 `userData`、暫存目錄、log 與快取 |
+| S2 | DEK、KEK、密碼不寫入磁碟、不寫入 log、不傳給 renderer。恢復金鑰只在建立時傳給 renderer 一次 |
+| S3 | 不使用 `safeStorage`、DPAPI、鑰匙圈或任何「記住我」；重開 App 必須輸入主密碼 |
+| S4 | 鎖定狀態下，所有內容 IPC 回傳 `LOCKED`，`nocturne-asset://` 回傳 403 |
+| S5 | 每次加密使用新的隨機 IV；只有測試可以注入 |
+| S6 | GCM 驗證失敗時不回傳部分明文，也不刪除或改寫該檔案 |
+| S7 | renderer 沒有網路能力，日記中的遠端圖片不載入 |
+| S8 | 錯誤訊息與 log 不含密碼、金鑰、標題、內文；可包含 UUID 與錯誤代碼 |
+| S9 | BrowserWindow 使用非 `persist:` 的記憶體 partition，不啟用 `crashReporter` |
+
+複製恢復金鑰是使用者主動行為，由主行程的 `vault:copy-recovery-key` 處理；60 秒後或 App 結束時，若剪貼簿內容未變則清除。Windows 剪貼簿歷程記錄與雲端剪貼簿無法由此清除，UI 須提醒。
+
+## 7. 圖片處理
+
+**選定方案：在 renderer 以 Chromium 內建的 `createImageBitmap` + `OffscreenCanvas` 重新編碼。**
+
+| 方案 | 結論 |
+| --- | --- |
+| Electron `nativeImage` | 不可行：只有 `toPNG`、`toJPEG`，沒有 WebP 輸出 |
+| `sharp` | 可行，但增加原生二進位依賴，且在有權限的主行程解碼外來圖片 |
+| **OffscreenCanvas** | 採用：零依賴、跨平台一致、在 sandbox 內解碼。實測 4000×1000 且帶 EXIF 方向的 JPEG，輸出為 512×2048 WebP，方向正確且 EXIF 消失 |
+
+流程：
+
+1. renderer 檢查來源 ≤ 50 MB，`createImageBitmap(blob)` 解碼（預設會套用 EXIF 方向）。
+2. 長邊大於 2048 時等比縮小，不放大；`imageSmoothingQuality = 'high'`，品質 0.82，透明度保留。
+3. 重新編碼只包含像素，EXIF、GPS、XMP 不會被帶入。
+4. 透過 IPC 傳出 WebP bytes。
+5. 主行程**不信任** renderer，重新檢查：RIFF/WEBP 結構完整、沒有 `EXIF` 或 `XMP ` chunk、由位元流讀出的尺寸與宣告相同且長邊 ≤ 2048、大小 ≤ 20 MB。不符回傳 `IMAGE_INVALID` 或 `IMAGE_TOO_LARGE`。
+6. 加密寫入 `assets/<uuid>.enc`，回傳 `nocturne-asset://image/<uuid>`。
+
+限制：動態 GIF 只保留第一格；Chromium 無法解碼的格式（如 HEIC）顯示「不支援這種圖片格式」。原始檔不會被複製或保留。
+
+顯示時由 `nocturne-asset` 協定在主行程解密後直接回應，標頭為 `Content-Type: image/webp`、`Cache-Control: no-store`、`X-Content-Type-Options: nosniff`。只接受 host 為 `image`、路徑為單一合法 UUID 的網址。不使用 `blob:` 或 Base64 內嵌。
+
+## 8. 未來同步（v2 草案，MVP 不實作）
+
+目前的格式已足夠支援，不需遷移：
+
+- 單篇單檔，不同篇的變更不會衝突；圖片寫入後不變，永遠不衝突。
+- `revision`、`updatedAt`、`deviceId`、`deletedAt` 都在密文內。這避免洩漏時間資訊，代價是合併必須在解鎖後進行；單純搬運檔案則不需要解鎖。
+- 預定規則：`revision` 較大者勝；相同但內容不同時 `updatedAt` 較新者勝，另一版保留為新的一篇，不靜默丟棄。
+- `flags` 與 `version` 保留給壓縮或更換演算法。
+
+MVP 不支援兩台電腦同時開啟同一個 Vault。

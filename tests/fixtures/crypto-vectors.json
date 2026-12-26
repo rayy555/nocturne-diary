@@ -1,0 +1,62 @@
+{
+  "_comment": "固定測試向量，由獨立腳本依 docs/CRYPTO_STORAGE.md 產生。實作不符時應修正實作，不得改寫本檔。KDF 使用下限 N=2^15 以縮短測試時間；asset 的 bytes 只用來驗證封裝，不是可解碼的圖片。",
+  "vaultId": "0d9f4c1a-2b3c-4d5e-8f60-718293a4b5c6",
+  "dekHex": "101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f",
+  "password": {
+    "input": "Ｎocturne 夜之密碼①",
+    "normalizedNfkc": "Nocturne 夜之密碼1",
+    "kekHex": "df58646c7166eb51ee791c9d427e8d1264334de7d1850e7917d90bc72499500c",
+    "aad": "nocturne-vault:1:0d9f4c1a-2b3c-4d5e-8f60-718293a4b5c6:password:scrypt:32768:8:1:AQIDBAUGBwgJCgsMDQ4PEA==",
+    "slot": {
+      "type": "password",
+      "kdf": {
+        "name": "scrypt",
+        "N": 32768,
+        "r": 8,
+        "p": 1,
+        "salt": "AQIDBAUGBwgJCgsMDQ4PEA=="
+      },
+      "wrappedDek": {
+        "iv": "UFFSU1RVVldYWVpb",
+        "ciphertext": "mhHN70QyWx34DWFXgV2cUhzIZ68OwOWmnfewyc6L3kQ=",
+        "tag": "a+dyJwk10r2WrgfpVLYXlA=="
+      },
+      "updatedAt": "2026-12-26T14:00:00.000Z"
+    }
+  },
+  "recovery": {
+    "entropyHex": "c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4",
+    "formatted": "R71C-7H65-RV3W-HJEA-SF6C-VKPF-T38X-5MYM-TD81",
+    "kekHex": "9faf9e98d6793326ad1ad7109e02de776e353ed10d3f32d3a1b0d422412af0b7",
+    "aad": "nocturne-vault:1:0d9f4c1a-2b3c-4d5e-8f60-718293a4b5c6:recovery:scrypt:32768:8:1:MTIzNDU2Nzg5Ojs8PT4/QA==",
+    "slot": {
+      "type": "recovery",
+      "kdf": {
+        "name": "scrypt",
+        "N": 32768,
+        "r": 8,
+        "p": 1,
+        "salt": "MTIzNDU2Nzg5Ojs8PT4/QA=="
+      },
+      "wrappedDek": {
+        "iv": "YGFiY2RlZmdoaWpr",
+        "ciphertext": "blNYds4XMlfBiyUCFGGWXrS0uiv94cONCmCSoBUrw5I=",
+        "tag": "/i5T8iaZxh4tXmNFsDvAEQ=="
+      },
+      "updatedAt": "2026-12-26T14:00:00.000Z"
+    }
+  },
+  "entry": {
+    "id": "3b0c0b1e-1111-4222-8333-444455556666",
+    "ivHex": "a0a1a2a3a4a5a6a7a8a9aaab",
+    "payloadUtf8": "{\"schema\":1,\"id\":\"3b0c0b1e-1111-4222-8333-444455556666\",\"localDate\":\"2026-12-26\",\"createdAt\":\"2026-12-26T14:03:11.000Z\",\"tzOffsetMinutes\":480,\"updatedAt\":\"2026-12-26T14:05:00.000Z\",\"revision\":2,\"deviceId\":\"c0ffee00-0000-4000-8000-000000000001\",\"deletedAt\":null,\"title\":\"冬夜\",\"body\":\"# 今天\\n\\n**很安靜**。🌙\\n\"}",
+    "fileHex": "4e4f4354010100003b0c0b1e111142228333444455556666a0a1a2a3a4a5a6a7a8a9aaabd2ed4c95164a7172fe373afba86ce7995605d01e50b335e24739b5463c5d368219c50c1a452c7e44e7f0ad8bae4ad2f8dab97632901fea4c623cfc234c92ed16cb147a23e1906b2a2c77f76fac17776576922c6f1a986aec9a6700fd1340b0928abefd3769f5e8a524673012a05e7cc474df072e0c45bb466a8e114f583d02c177365bfbecaa354f6fa82c22a1c5fe477f8e3b31e75b00c7416357b06179f8f912a76056ce3379a408a1492732bcd591f3f8ffda0a46dd97e2677bdc8c307d4d58f2a351591a95506a7dd722c89c5774632a237f2f475512eb452f790a3141d7a85fee2456e7b00deca3b47489825621574188cb561aa289493aa9a59815e8cf7ff9c968dcc9c20abe81e587b84b6897e70399232faca5fce31f2bb46f0bf45d6b85659592ff360356922239dd65049d3fa283f0a0ff0021f699509643cfe387c0e26015616f2dbbc5ab2b7f58d7bac2cec3"
+  },
+  "asset": {
+    "id": "9f8e7d6c-aaaa-4bbb-8ccc-ddddeeeeffff",
+    "ivHex": "b0b1b2b3b4b5b6b7b8b9babb",
+    "metaUtf8": "{\"schema\":1,\"id\":\"9f8e7d6c-aaaa-4bbb-8ccc-ddddeeeeffff\",\"mime\":\"image/webp\",\"width\":1,\"height\":1,\"createdAt\":\"2026-12-26T14:04:00.000Z\"}",
+    "bytesHex": "524946460400000057454250",
+    "fileHex": "4e4f4354010200009f8e7d6caaaa4bbb8cccddddeeeeffffb0b1b2b3b4b5b6b7b8b9babb2a27fac3061d3d93867851a368d36def5491d484721615e3037d9b9e61148a705b7c74aa4d90681864fc5c3c8d75afb0ee2b03d3b15322e3da19ebabf738450f4c1990f233c337668f0ae2ef7337872d939a8dba205bf9ad942177c2a31f41debcc1959655e6183fe3e38b799750723e6db967a3e3860eba2d8f6d4db7e7bc32faf26a660bf9265ab4d7f29963dfb48020a5185567f19dc2a17f10491afe55356007cf864bfb0e5f"
+  }
+}

@@ -1,16 +1,24 @@
-﻿node_modules/
+node_modules/
 dist/
 dist-electron/
 out/
 release/
-build/
 .vite/
 *.local
+*.tsbuildinfo
 .env
 .env.*
 *.log
 coverage/
-vault/
+test-results/
+playwright-report/
+
+# 日記資料絕不進 repo。只比對根目錄，避免誤傷 src/main/vault/
+/vault/
 *.nocturne-vault/
+vault.meta*.json
+/entries/
+/assets/
+
 .DS_Store
 Thumbs.db

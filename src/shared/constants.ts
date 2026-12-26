@@ -1,0 +1,52 @@
+/** Vault 磁碟格式與產品常數。修改任何「格式」常數前，必須先更新 docs/CRYPTO_STORAGE.md。 */
+
+// ── Vault 目錄 ────────────────────────────────────────────────
+export const VAULT_FORMAT = 'nocturne-vault';
+export const VAULT_FORMAT_VERSION = 1;
+export const VAULT_META_FILE = 'vault.meta.json';
+export const VAULT_META_BACKUP_FILE = 'vault.meta.backup.json';
+export const VAULT_ENTRIES_DIR = 'entries';
+export const VAULT_ASSETS_DIR = 'assets';
+export const ENCRYPTED_FILE_EXT = '.enc';
+
+// ── .enc 封裝 ────────────────────────────────────────────────
+export const ENVELOPE_MAGIC = 'NOCT';
+export const ENVELOPE_VERSION = 1;
+export const ENVELOPE_HEADER_BYTES = 36;
+export const GCM_IV_BYTES = 12;
+export const GCM_TAG_BYTES = 16;
+export const KEY_BYTES = 32;
+
+// ── KDF ──────────────────────────────────────────────────────
+/** 新建 key slot 使用的參數（約 128 MiB；Electron 內實測約 1.2 秒）。 */
+export const SCRYPT_DEFAULT = { N: 2 ** 17, r: 8, p: 1 } as const;
+/** 讀取 vault.meta.json 時可接受的範圍；超出即拒絕，避免被竄改的參數耗盡記憶體。 */
+export const SCRYPT_LIMITS = { minN: 2 ** 15, maxN: 2 ** 20, r: 8, maxP: 4 } as const;
+export const SCRYPT_SALT_BYTES = 16;
+
+// ── 密碼與離線恢復金鑰 ─────────────────────────────────────────
+export const PASSWORD_MIN_LENGTH = 8;
+export const PASSWORD_MAX_LENGTH = 1024;
+/** 160 bit 隨機值 → 32 個 Crockford Base32 字元，再加 4 字元校驗碼，共 9 組 × 4。 */
+export const RECOVERY_KEY_ENTROPY_BYTES = 20;
+export const RECOVERY_KEY_GROUPS = 9;
+
+// ── 上鎖 ─────────────────────────────────────────────────────
+export const AUTO_LOCK_MINUTES_OPTIONS = [5, 10, 15, 30, 60, 120] as const;
+export const AUTO_LOCK_MINUTES_DEFAULT = 30;
+/** 上鎖前等待 renderer 送出未存草稿的上限；逾時仍會上鎖。 */
+export const LOCK_FLUSH_TIMEOUT_MS = 3_000;
+
+// ── 編輯與圖片 ────────────────────────────────────────────────
+export const AUTOSAVE_DEBOUNCE_MS = 800;
+export const AUTOSAVE_MAX_WAIT_MS = 5_000;
+export const TITLE_MAX_LENGTH = 200;
+export const BODY_MAX_LENGTH = 2_000_000;
+export const EXCERPT_LENGTH = 80;
+export const IMAGE_MAX_EDGE_PX = 2048;
+export const IMAGE_WEBP_QUALITY = 0.82;
+export const IMAGE_MAX_SOURCE_BYTES = 50 * 1024 * 1024;
+export const IMAGE_MAX_OUTPUT_BYTES = 20 * 1024 * 1024;
+
+export const ASSET_SCHEME = 'nocturne-asset';
+export const ASSET_HOST = 'image';
