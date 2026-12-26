@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import type { EmailRecoveryStatus } from '@shared/email-recovery';
 import { Button } from '../components/Button';
 import { isNewPasswordReady, NewPasswordFields } from '../components/NewPasswordFields';
@@ -14,24 +14,31 @@ const METHOD_OPTIONS = [
   { value: 'recovery-key', label: '離線恢復金鑰' },
 ] as const;
 
+interface ResetPasswordProps {
+  linkCode: string | null;
+  onLinkCodeApplied(): void;
+}
+
 /** 忘記密碼。這台電腦已啟用 Gmail 重設時可二選一，否則只提供離線恢復金鑰並說明原因。 */
-export function ResetPassword() {
+export function ResetPassword({ linkCode, onLinkCodeApplied }: ResetPasswordProps) {
   const [status, setStatus] = useState<EmailRecoveryStatus | null>(null);
   const [checked, setChecked] = useState(false);
   const [method, setMethod] = useState<Method>('email');
 
+  const statusRequestRef = useRef(0);
+
+  // 進入畫面時查一次；點了信中的連結時再查，剩餘時間才正確。驗證碼套用後清空不必重查
   useEffect(() => {
-    let cancelled = false;
+    if (linkCode !== null) setMethod('email');
+    else if (statusRequestRef.current > 0) return;
+    const request = (statusRequestRef.current += 1);
     void window.nocturne.emailRecovery.getStatus().then((res) => {
-      if (cancelled) return;
+      if (request !== statusRequestRef.current) return;
       // 查不到狀態時仍要能用恢復金鑰，不得卡在這裡
       setStatus(res.ok ? res.value : null);
       setChecked(true);
     });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+  }, [linkCode]);
 
   if (!checked) {
     return (
@@ -65,6 +72,8 @@ export function ResetPassword() {
           <ResetByEmail
             status={status}
             onStatusChange={setStatus}
+            linkCode={linkCode}
+            onLinkCodeApplied={onLinkCodeApplied}
           />
         ) : (
           <ResetByRecoveryKey />

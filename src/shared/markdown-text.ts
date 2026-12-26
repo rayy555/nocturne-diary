@@ -61,3 +61,15 @@ export function extractAssetIds(markdown: string): AssetId[] {
   }
   return Array.from(ids);
 }
+
+const CJK = '\\p{Script=Han}\\p{Script=Hiragana}\\p{Script=Katakana}\\p{Script=Bopomofo}\\p{Script=Hangul}';
+const LATIN = `(?:(?![${CJK}])[\\p{L}\\p{N}\\p{M}])+`;
+/** 一個中文字，或一個英文詞、數字（don't、well-known、3.14 都算一個）。 */
+const COUNTABLE = new RegExp(`[${CJK}]|${LATIN}(?:['’.,_-]${LATIN})*`, 'gu');
+
+/** 中文友善的字數：中文逐字、英文逐詞計算，一個網址算一個詞；標點、圖片與 Markdown 記號不計入。 */
+export function countWords(markdown: string): number {
+  const plain = stripBlockMarkdown(markdown)
+    .replace(/https?:\/\/[\x21-\x7e]+/g, ' link ');
+  return stripInlineMarks(plain).match(COUNTABLE)?.length ?? 0;
+}

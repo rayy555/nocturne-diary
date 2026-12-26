@@ -1,12 +1,14 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { APP_VERSION, AUTO_LOCK_MINUTES_OPTIONS, PASSWORD_MIN_LENGTH } from '@shared/constants';
-import { DEFAULT_APP_SETTINGS, type AppSettings } from '@shared/session';
+import { DEFAULT_APP_SETTINGS, type EditableSettings } from '@shared/session';
 import { Button } from '../components/Button';
 import { Dialog } from '../components/Dialog';
 import { EmailRecoveryPanel } from '../components/EmailRecoveryPanel';
 import { Icon } from '../components/Icon';
+import { MediaSettings } from '../components/MediaSettings';
 import { PasswordField } from '../components/PasswordField';
 import { SegmentedControl } from '../components/SegmentedControl';
+import { Switch } from '../components/Switch';
 import { getErrorMessage } from '../lib/error-messages';
 import { useSessionStore } from '../state/session-store';
 
@@ -30,9 +32,18 @@ const SIZE_OPTIONS = [
   { value: 'large', label: '大' },
 ] as const;
 
+const VIEW_OPTIONS = [
+  { value: 'timeline', label: '時間軸' },
+  { value: 'favorites', label: '珍藏' },
+  { value: 'calendar', label: '日曆' },
+] as const;
+
+type SettingsSection = 'appearance' | 'favorites' | 'autoLock';
+
 export function SettingsDialog({ open, vaultPath, onClose }: SettingsDialogProps) {
   const settings = useSessionStore((s) => s.settings) ?? DEFAULT_APP_SETTINGS;
   const updateSettings = useSessionStore((s) => s.updateSettings);
+  const updateSettingsSoon = useSessionStore((s) => s.updateSettingsSoon);
 
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
@@ -48,16 +59,26 @@ export function SettingsDialog({ open, vaultPath, onClose }: SettingsDialogProps
       setConfirmPassword('');
       setError(null);
       setSuccess(null);
-      setSettingsError(false);
+      setSettingsError(null);
       setPathCopied(false);
     }
   }, [open]);
 
-  const [settingsError, setSettingsError] = useState(false);
+  /** 錯誤顯示在剛才操作的那一區，不必捲回頂端才看得到。 */
+  const [settingsError, setSettingsError] = useState<SettingsSection | null>(null);
   const [pathCopied, setPathCopied] = useState(false);
-  const saveSettings = async (patch: Partial<AppSettings>) => {
-    setSettingsError((await updateSettings(patch)) === null);
+  const saveSettings = async (section: SettingsSection, patch: Partial<EditableSettings>) => {
+    setSettingsError((await updateSettings(patch)) === null ? section : null);
   };
+  const adjustAppearance = async (patch: Partial<EditableSettings>) => {
+    setSettingsError((await updateSettingsSoon(patch)) === null ? 'appearance' : null);
+  };
+  const renderSettingsError = (section: SettingsSection) =>
+    settingsError === section && (
+      <p className="field__error" role="alert">
+        {getErrorMessage('IO_ERROR')}
+      </p>
+    );
 
   const handleCopyPath = async () => {
     const res = await window.nocturne.system.copyVaultPath();
@@ -107,28 +128,52 @@ export function SettingsDialog({ open, vaultPath, onClose }: SettingsDialogProps
             label="主題"
             value={settings.theme}
             options={THEME_OPTIONS}
-            onChange={(theme) => void saveSettings({ theme })}
+            onChange={(theme) => void saveSettings('appearance', { theme })}
           />
           <SegmentedControl
             label="寫作字體"
             value={settings.fontFamily}
             options={FONT_OPTIONS}
-            onChange={(fontFamily) => void saveSettings({ fontFamily })}
+            onChange={(fontFamily) => void saveSettings('appearance', { fontFamily })}
           />
           <SegmentedControl
             label="字體大小"
             value={settings.fontSize}
             options={SIZE_OPTIONS}
-            onChange={(fontSize) => void saveSettings({ fontSize })}
+            onChange={(fontSize) => void saveSettings('appearance', { fontSize })}
           />
           <p className="font-preview" aria-hidden="true">
             夜深了，窗外的雨聲慢慢變小。
           </p>
-          {settingsError && (
-            <p className="field__error" role="alert">
-              {getErrorMessage('IO_ERROR')}
-            </p>
-          )}
+          <MediaSettings settings={settings} onAdjust={(patch) => void adjustAppearance(patch)} />
+          {renderSettingsError('appearance')}
+        </section>
+
+        <section className="settings-section stack stack--md" aria-labelledby="settings-favorites">
+          <h3 id="settings-favorites" className="settings-section__title">
+            珍藏日記
+          </h3>
+          <Switch
+            label="在時間軸置頂"
+            hint="珍藏的日記移到時間軸最上方，每篇標明日期。"
+            checked={settings.pinFavorites}
+            onChange={(pinFavorites) => void saveSettings('favorites', { pinFavorites })}
+          />
+          <Switch
+            label="刪除前加強確認"
+            hint="刪除珍藏的日記時，要先勾選確認才能刪除。"
+            checked={settings.confirmFavoriteDelete}
+            onChange={(confirmFavoriteDelete) =>
+              void saveSettings('favorites', { confirmFavoriteDelete })
+            }
+          />
+          <SegmentedControl
+            label="解鎖後預設檢視"
+            value={settings.defaultView}
+            options={VIEW_OPTIONS}
+            onChange={(defaultView) => void saveSettings('favorites', { defaultView })}
+          />
+          {renderSettingsError('favorites')}
         </section>
 
         <div className="field settings-section">
@@ -139,7 +184,9 @@ export function SettingsDialog({ open, vaultPath, onClose }: SettingsDialogProps
             id="auto-lock-select"
             className="input"
             value={settings.autoLockMinutes}
-            onChange={(e) => void saveSettings({ autoLockMinutes: Number(e.target.value) })}
+            onChange={(e) =>
+              void saveSettings('autoLock', { autoLockMinutes: Number(e.target.value) })
+            }
           >
             {AUTO_LOCK_MINUTES_OPTIONS.map((minutes) => (
               <option key={minutes} value={minutes}>
@@ -147,6 +194,7 @@ export function SettingsDialog({ open, vaultPath, onClose }: SettingsDialogProps
               </option>
             ))}
           </select>
+          {renderSettingsError('autoLock')}
         </div>
 
         <form className="stack stack--sm settings-section" onSubmit={(e) => void handleChangePassword(e)}>

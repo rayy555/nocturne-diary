@@ -19,6 +19,7 @@ test('視窗以安全設定啟動，且只暴露 window.nocturne', async () => {
       };
     });
     expect(exposed.api).toEqual([
+      'appearance',
       'assets',
       'emailRecovery',
       'entries',

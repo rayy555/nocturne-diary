@@ -3,8 +3,8 @@ import type { AddressInfo } from 'node:net';
 
 export interface FakeSmtpServer {
   port: number;
-  /** 收到的每封信：已解碼的內文與原始標頭。 */
-  messages: Array<{ raw: string; text: string }>;
+  /** 收到的每封信：已解碼的純文字與 HTML（沒有則為 null），以及原始內容。 */
+  messages: Array<{ raw: string; text: string; html: string | null }>;
   /** 收到的登入憑證（base64 解碼後的 AUTH PLAIN）。 */
   logins: Array<{ user: string; pass: string }>;
   /** 設為 true 時模擬 Gmail 拒絕應用程式密碼。 */
@@ -26,6 +26,18 @@ function decodeText(raw: string): string {
     return Buffer.from(bytes, 'latin1').toString('utf8');
   }
   return body;
+}
+
+/** multipart/alternative 依序拆出純文字與 HTML；單一格式的信只有 text。 */
+function decodeMessage(raw: string): { text: string; html: string | null } {
+  const boundary = /^content-type:\s*multipart\/alternative;\s*boundary="?([^"\r\n]+)"?/im.exec(raw)?.[1];
+  if (boundary === undefined) return { text: decodeText(raw), html: null };
+  const parts = raw.split(`--${boundary}`).slice(1, -1).map((part) => part.replace(/^\r\n|\r\n$/g, ''));
+  const find = (type: string): string | null => {
+    const part = parts.find((p) => new RegExp(`^content-type:\\s*${type}`, 'im').test(p));
+    return part === undefined ? null : decodeText(part);
+  };
+  return { text: find('text/plain') ?? '', html: find('text/html') };
 }
 
 /** 只在 127.0.0.1 監聽的最小 SMTP 伺服器，任何信件都不會離開本機。 */
@@ -58,7 +70,7 @@ export async function startFakeSmtp(): Promise<FakeSmtpServer> {
           const raw = buffer.slice(0, end);
           buffer = buffer.slice(end + 5);
           readingData = false;
-          state.messages.push({ raw, text: decodeText(raw) });
+          state.messages.push({ raw, ...decodeMessage(raw) });
           reply('250 2.0.0 OK');
           continue;
         }

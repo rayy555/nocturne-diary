@@ -3,9 +3,11 @@ import type {
   EntryDocument,
   EntryId,
   EntryList,
+  EntrySearchOptions,
   EntrySearchResult,
   ImportedImage,
   ImportImageInput,
+  PickedImage,
   SaveEntryInput,
   SaveEntryResult,
 } from './entry';
@@ -14,12 +16,15 @@ import type {
   EmailResetPasswordInput,
   EnableEmailRecoveryInput,
   GmailCredentialsInput,
+  ResetLink,
 } from './email-recovery';
 import type { Result } from './result';
 import type {
   AppSettings,
   ChangePasswordInput,
+  EditableSettings,
   FlushRequest,
+  MediaSlot,
   ResetPasswordInput,
   SessionState,
 } from './session';
@@ -46,18 +51,28 @@ export interface IpcInvokeMap {
   'email-recovery:disable': { input: { currentPassword: string }; output: EmailRecoveryStatus };
   'email-recovery:request-code': { input: void; output: EmailRecoveryStatus };
   'email-recovery:reset-password': { input: EmailResetPasswordInput; output: SessionState };
+  /** 取出最近一次點擊的重設連結；取出後主行程即清除，沒有則為 null。 */
+  'email-recovery:take-reset-link': { input: void; output: ResetLink | null };
 
   'entries:list': { input: void; output: EntryList };
   'entries:get': { input: { id: EntryId }; output: EntryDocument };
   'entries:create': { input: CreateEntryInput; output: SaveEntryResult };
   'entries:save': { input: SaveEntryInput; output: SaveEntryResult };
   'entries:delete': { input: { id: EntryId }; output: void };
-  'entries:search': { input: { query: string }; output: EntrySearchResult };
+  'entries:search': { input: { query: string } & EntrySearchOptions; output: EntrySearchResult };
 
   'assets:import-image': { input: ImportImageInput; output: ImportedImage };
+  /** 開啟系統選圖對話框，依選取順序回傳一次性代號；取消時為空陣列。 */
+  'assets:pick-images': { input: void; output: PickedImage[] };
+  /** 讀出其中一個檔案的原始位元組。每個代號只能用一次，上鎖後全部失效。 */
+  'assets:read-picked-image': { input: { pickId: string }; output: Uint8Array };
 
   'settings:get': { input: void; output: AppSettings };
-  'settings:update': { input: Partial<AppSettings>; output: AppSettings };
+  'settings:update': { input: Partial<EditableSettings>; output: AppSettings };
+
+  /** 開啟系統選檔對話框並複製到 userData/appearance/；取消時為 null。 */
+  'appearance:choose-media': { input: { slot: MediaSlot }; output: AppSettings | null };
+  'appearance:remove-media': { input: { slot: MediaSlot }; output: AppSettings };
 
   'system:open-external': { input: { url: string }; output: void };
   /** 由主行程寫入目前日記庫的路徑，renderer 不能指定剪貼簿內容。 */
@@ -71,6 +86,8 @@ export interface IpcEventMap {
   'session:flush-requested': FlushRequest;
   /** 等待寫入磁碟的日記有增減時送出；空陣列代表全部已寫入。 */
   'entries:pending-writes-changed': { pendingEntryIds: EntryId[] };
+  /** 收到重設連結。只是通知，內容由 renderer 以 take-reset-link 取回。 */
+  'email-recovery:reset-link-received': null;
 }
 
 export type IpcEventChannel = keyof IpcEventMap;
@@ -105,7 +122,7 @@ export interface NocturneApi {
     save(input: SaveEntryInput): Promise<Result<SaveEntryResult>>;
     delete(id: EntryId): Promise<Result<void>>;
     /** 在主行程的記憶體索引中搜尋篇名與內文；空白分隔的多個詞須全部符合。 */
-    search(query: string): Promise<Result<EntrySearchResult>>;
+    search(query: string, options?: EntrySearchOptions): Promise<Result<EntrySearchResult>>;
     onPendingWritesChanged(
       listener: (payload: { pendingEntryIds: EntryId[] }) => void,
     ): Unsubscribe;
@@ -119,13 +136,21 @@ export interface NocturneApi {
     /** 只能在鎖定時呼叫；驗證碼不會出現在回傳值。 */
     requestCode(): Promise<Result<EmailRecoveryStatus>>;
     resetPassword(input: EmailResetPasswordInput): Promise<Result<SessionState>>;
+    takeResetLink(): Promise<Result<ResetLink | null>>;
+    onResetLinkReceived(listener: () => void): Unsubscribe;
   };
   assets: {
     importImage(input: ImportImageInput): Promise<Result<ImportedImage>>;
+    pickImages(): Promise<Result<PickedImage[]>>;
+    readPickedImage(pickId: string): Promise<Result<Uint8Array>>;
   };
   settings: {
     get(): Promise<Result<AppSettings>>;
-    update(patch: Partial<AppSettings>): Promise<Result<AppSettings>>;
+    update(patch: Partial<EditableSettings>): Promise<Result<AppSettings>>;
+  };
+  appearance: {
+    chooseMedia(slot: MediaSlot): Promise<Result<AppSettings | null>>;
+    removeMedia(slot: MediaSlot): Promise<Result<AppSettings>>;
   };
   system: {
     /** 只接受 http、https、mailto。 */

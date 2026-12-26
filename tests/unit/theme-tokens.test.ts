@@ -67,3 +67,60 @@ describe.each([
     expect(Object.values(tokens)).not.toContain('#ffffff');
   });
 });
+
+/** 毛玻璃：桌布 → 暗度遮罩 → 半透明面板。模糊不會讓背景比原圖更亮或更暗，因此只需檢查兩個極端。 */
+describe.each([
+  ['dark', dark, ":root[data-wallpaper='on']"],
+  ['light', light, ":root[data-wallpaper='on'][data-theme='light']"],
+] as const)('%s 主題搭配自訂背景', (_name, base, selector) => {
+  type Rgb = [number, number, number];
+  const parse = (hex: string): { rgb: Rgb; alpha: number } => ({
+    rgb: [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)) as Rgb,
+    alpha: hex.length === 9 ? parseInt(hex.slice(7), 16) / 255 : 1,
+  });
+  const over = (hex: string, under: Rgb, opacity = 1): Rgb => {
+    const { rgb, alpha } = parse(hex);
+    return under.map((c, i) => rgb[i]! * alpha * opacity + c * (1 - alpha * opacity)) as Rgb;
+  };
+  const toHex = (rgb: Rgb) => `#${rgb.map((c) => Math.round(c).toString(16).padStart(2, '0')).join('')}`;
+  const block = (target: string): Tokens => {
+    const start = css.indexOf(`${target} {`);
+    const body = css.slice(start, css.indexOf('\n}', start));
+    return Object.fromEntries(Array.from(body.matchAll(/--([\w-]+):\s*(#[0-9a-f]{6,8})\b/g), (m) => [m[1]!, m[2]!]));
+  };
+  const tokens: Tokens = { ...base, ...block(":root[data-wallpaper='on']"), ...block(selector) };
+
+  function lowest(fg: string, layers: string[], dims: number[]): number {
+    return Math.min(
+      ...dims.flatMap((dim) =>
+        ([[0, 0, 0], [255, 255, 255]] as Rgb[]).map((pixel) => {
+          let color = over(tokens['wallpaper-scrim']!, pixel, dim);
+          for (const layer of layers) color = over(tokens[layer]!, color);
+          return contrast(tokens[fg]!, toHex(color));
+        }),
+      ),
+    );
+  }
+  const SURFACES = [
+    ['color-bg'],
+    ['color-bg-sidebar'],
+    ['color-bg-sidebar', 'color-bg-raised'],
+    ['color-bg', 'color-bg-raised'],
+  ];
+
+  it('任何桌布與暗度下，內文與標題都讀得清楚', () => {
+    for (const layers of SURFACES) {
+      for (const fg of ['color-text', 'color-text-heading']) {
+        expect(lowest(fg, layers, [0, 0.55, 0.9]), `${fg} on ${layers.join('+')}`).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+  });
+
+  it('預設暗度下，次要文字、強調色與狀態色也達到 4.5', () => {
+    for (const layers of SURFACES) {
+      for (const fg of ['color-text-secondary', 'color-text-muted', 'color-accent', 'color-danger', 'color-success']) {
+        expect(lowest(fg, layers, [0.55]), `${fg} on ${layers.join('+')}`).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+  });
+});

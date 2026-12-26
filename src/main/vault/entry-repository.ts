@@ -7,14 +7,17 @@ import type {
   EntryDocument,
   EntryId,
   EntryList,
+  EntryMoment,
   EntryPayload,
   EntrySearchHit,
+  EntrySearchOptions,
   EntrySearchResult,
   EntrySummary,
   LocalDate,
   SaveEntryInput,
   SaveEntryResult,
 } from '@shared/entry';
+import { momentToCreatedAt } from '@shared/entry-moment';
 import { extractAssetIds, toExcerpt } from '@shared/markdown-text';
 import { AppFailure } from '../app-error';
 import { openEnvelope, sealEnvelope } from '../crypto/envelope';
@@ -58,6 +61,8 @@ const entryPayloadSchema = z
     deletedAt: z.string().min(1).nullable(),
     title: z.string(),
     body: z.string(),
+    // 珍藏只是標記；值不正確時視為沒有珍藏，不能讓整篇日記因此無法讀取
+    starred: z.boolean().optional().catch(undefined),
   })
   .passthrough();
 
@@ -75,6 +80,7 @@ const KNOWN_PAYLOAD_KEYS = new Set([
   'deletedAt',
   'title',
   'body',
+  'starred',
 ]);
 
 function extractUnknownFields(payload: StoredEntryPayload): Record<string, unknown> {
@@ -103,6 +109,11 @@ function formatLocalDate(date: Date): LocalDate {
   return `${year}-${month}-${day}`;
 }
 
+/** 某個當地日期時間在這台電腦上的時差；有日光節約時間的地區會隨日期不同。 */
+function offsetAt({ localDate, time }: EntryMoment): number {
+  return -new Date(`${localDate}T${time}:00`).getTimezoneOffset();
+}
+
 function toSummary(payload: EntryPayload, assetIds: ReadonlySet<AssetId>): EntrySummary {
   return {
     id: payload.id,
@@ -113,7 +124,8 @@ function toSummary(payload: EntryPayload, assetIds: ReadonlySet<AssetId>): Entry
     revision: payload.revision,
     title: payload.title,
     excerpt: toExcerpt(payload.body),
-    hasImages: assetIds.size > 0,
+    firstImageAssetId: assetIds.values().next().value ?? null,
+    starred: payload.starred === true,
   };
 }
 
@@ -255,13 +267,14 @@ export class EntryRepository {
     return summary;
   }
 
-  search(query: string): EntrySearchResult {
+  search(query: string, options: EntrySearchOptions = {}): EntrySearchResult {
     this.requireDek();
     const terms = parseSearchTerms(query);
     if (terms.length === 0) return { total: 0, hits: [] };
 
     const matched: Array<{ summary: EntrySummary; hit: EntrySearchHit }> = [];
     for (const { summary, search } of this.index.values()) {
+      if (options.starredOnly && !summary.starred) continue;
       const match = matchDocument(search, terms);
       if (match !== null) matched.push({ summary, hit: { id: summary.id, ...match } });
     }
@@ -300,18 +313,21 @@ export class EntryRepository {
     const nowDate = this.now();
     const iso = nowDate.toISOString();
     const id = randomUUID();
+    const { moment } = input;
+    const tzOffsetMinutes = moment ? offsetAt(moment) : -nowDate.getTimezoneOffset();
     const payload: EntryPayload = {
       schema: 1,
       id,
-      localDate: input.localDate ?? formatLocalDate(nowDate),
-      createdAt: iso,
-      tzOffsetMinutes: -nowDate.getTimezoneOffset(),
+      localDate: moment?.localDate ?? input.localDate ?? formatLocalDate(nowDate),
+      createdAt: moment ? momentToCreatedAt(moment, tzOffsetMinutes, iso) : iso,
+      tzOffsetMinutes,
       updatedAt: iso,
       revision: 1,
       deviceId: this.deviceId,
       deletedAt: null,
       title: input.title,
       body: input.body,
+      ...(input.starred ? { starred: true } : {}),
     };
 
     const plaintext = Buffer.from(JSON.stringify(payload), 'utf8');
@@ -358,6 +374,7 @@ export class EntryRepository {
             deletedAt: null,
             title: '',
             body: '',
+            ...(indexed.summary.starred ? { starred: true } : {}),
           };
         } else {
           throw err;
@@ -371,8 +388,20 @@ export class EntryRepository {
         throw new AppFailure('REVISION_CONFLICT', 'Entry revision conflict');
       }
 
+      const { starred: wasStarred, ...rest } = existing;
       const nextPayload: StoredEntryPayload = {
-        ...existing,
+        ...rest,
+        ...((input.starred ?? wasStarred) ? { starred: true } : {}),
+        ...(input.moment
+          ? {
+              localDate: input.moment.localDate,
+              createdAt: momentToCreatedAt(
+                input.moment,
+                existing.tzOffsetMinutes,
+                existing.createdAt,
+              ),
+            }
+          : {}),
         updatedAt: this.now().toISOString(),
         revision: existing.revision + 1,
         deviceId: this.deviceId,

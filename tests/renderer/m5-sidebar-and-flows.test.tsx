@@ -33,7 +33,8 @@ function makeSummary(id: string, title: string, createdAt: string, localDate = t
     revision: 1,
     title,
     excerpt: title ? '' : '摘要第一行',
-    hasImages: false,
+    firstImageAssetId: null,
+    starred: false,
   };
 }
 
@@ -59,7 +60,11 @@ function mockNocturne(entriesOverrides: Record<string, unknown> = {}) {
       getState: vi.fn(async () => ok({ status: 'unlocked' as const, vaultPath: 'C:/vault' })),
     },
     assets: { importImage: vi.fn() },
-    emailRecovery: { getStatus: vi.fn(async () => ok(EMAIL_RECOVERY_DISABLED)) },
+    emailRecovery: {
+      getStatus: vi.fn(async () => ok(EMAIL_RECOVERY_DISABLED)),
+      takeResetLink: async () => ok(null),
+      onResetLinkReceived: () => () => undefined,
+    },
     system: { openExternal: vi.fn(async () => ok(undefined)) },
     settings: {
       get: vi.fn(async () => ok(settings)),
@@ -314,7 +319,8 @@ describe('M5 切換競態、刪除恢復、專注模式與快捷鍵', () => {
       revision: d.revision,
       title: d.title,
       excerpt: d.body,
-      hasImages: false,
+      firstImageAssetId: null,
+      starred: false,
     });
 
     mockNocturne({
@@ -420,7 +426,8 @@ describe('M5 切換競態、刪除恢復、專注模式與快捷鍵', () => {
       revision: d.revision,
       title: d.title,
       excerpt: d.body,
-      hasImages: false,
+      firstImageAssetId: null,
+      starred: false,
     });
 
     let slowOnce = false;

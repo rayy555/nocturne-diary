@@ -37,7 +37,8 @@ function installFakeVault(initial: StoredDoc[]) {
     revision: d.revision,
     title: d.title,
     excerpt: '',
-    hasImages: false,
+    firstImageAssetId: null,
+    starred: false,
   });
   let imageCount = 0;
   const conflicts: string[] = [];

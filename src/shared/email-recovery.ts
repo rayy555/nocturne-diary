@@ -17,6 +17,17 @@ export interface EmailRecoveryStatus {
   resendInSeconds: number;
 }
 
+/**
+ * 使用者點了信中的重設連結後，畫面該怎麼反應。
+ * - `ready`：鎖定中且有等待輸入的驗證碼，可帶入畫面；代碼是否正確仍由送出時核對
+ * - `expired`：鎖定中，但沒有等待輸入的驗證碼（過期、已用過、App 重開過）
+ * - `unlocked`：已解鎖，不處理
+ */
+export type ResetLink =
+  | { status: 'ready'; code: string }
+  | { status: 'expired' }
+  | { status: 'unlocked' };
+
 export interface GmailCredentialsInput {
   email: string;
   /** Google 帳戶產生的 16 碼「應用程式密碼」，不是 Google 登入密碼。 */

@@ -15,14 +15,18 @@ import {
   session,
   shell,
 } from 'electron';
-import { ASSET_SCHEME } from '@shared/constants';
+import { APP_LINK_SCHEME, ASSET_SCHEME, MEDIA_SCHEME } from '@shared/constants';
 import type { ThemeName } from '@shared/session';
 import { AppFailure } from './app-error';
+import { AppearanceStore, MEDIA_PICK_EXTENSIONS } from './appearance-store';
+import { borrowAppLink, findResetCode, parseResetLink, ResetLinkInbox } from './deep-link';
+import { IMAGE_PICK_EXTENSIONS, ImagePicker } from './image-picker';
 import { registerIpcHandlers, type IpcHandlerMap } from './ipc/register';
 import { EmailRecoveryService } from './recovery/email-recovery-service';
 import { EmailRecoveryStore } from './recovery/email-recovery-store';
 import { GmailSender } from './recovery/mail-sender';
 import { registerAssetProtocol } from './protocol/asset-protocol';
+import { registerMediaProtocol } from './protocol/media-protocol';
 import { IdleTimer } from './session/idle-timer';
 import { SessionManager } from './session/session-manager';
 import { VaultSetupService } from './session/vault-setup';
@@ -39,7 +43,33 @@ const ALLOWED_EXTERNAL_PROTOCOLS = new Set(['http:', 'https:', 'mailto:']);
 // 必須在 app ready 之前註冊；實際的 handler 掛在上述記憶體 session。
 protocol.registerSchemesAsPrivileged([
   { scheme: ASSET_SCHEME, privileges: { standard: true, secure: true } },
+  { scheme: MEDIA_SCHEME, privileges: { standard: true, secure: true, stream: true } },
 ]);
+
+/**
+ * 讓 Windows 把信中的 nocturne:// 連結交給目前執行的這一份。
+ * 驗證碼只存在執行中的 App，因此可攜版只需要在執行期間註冊，結束時復原。
+ */
+async function registerAppLink(): Promise<() => void> {
+  // 開發模式的執行檔是 electron.exe；另外指定資料夾的執行個體有自己的單一實例鎖，收不到連結
+  if (!app.isPackaged || app.commandLine.hasSwitch('user-data-dir')) return () => undefined;
+  if (process.env['PORTABLE_EXECUTABLE_FILE'] === undefined) {
+    app.setAsDefaultProtocolClient(APP_LINK_SCHEME);
+    return () => undefined;
+  }
+  return borrowAppLink(
+    {
+      findHandler: async () =>
+        (await app.getApplicationInfoForProtocol(`${APP_LINK_SCHEME}://`)).path || null,
+      register: (path) =>
+        void (path === undefined
+          ? app.setAsDefaultProtocolClient(APP_LINK_SCHEME)
+          : app.setAsDefaultProtocolClient(APP_LINK_SCHEME, path, [])),
+      unregister: () => void app.removeAsDefaultProtocolClient(APP_LINK_SCHEME),
+    },
+    process.execPath,
+  );
+}
 
 function configureApplicationMenu(): void {
   const isDevServer = !app.isPackaged && Boolean(process.env['ELECTRON_RENDERER_URL']);
@@ -150,13 +180,37 @@ if (!app.requestSingleInstanceLock()) {
   let idleTimer: IdleTimer | null = null;
   let emailRecovery: EmailRecoveryService | null = null;
 
-  app.on('second-instance', () => {
-    if (mainWindow?.isMinimized()) mainWindow.restore();
-    mainWindow?.focus();
+  const resetLinks = new ResetLinkInbox({
+    isUnlocked: () => sessionManager?.isUnlocked() ?? false,
+    hasPendingCode: async () => (await emailRecovery?.hasPendingCode()) ?? false,
+    notify: () => {
+      if (mainWindow !== null && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('email-recovery:reset-link-received', null);
+      }
+    },
   });
+  const receiveLink = (code: string | null): void => {
+    if (code !== null) resetLinks.receive(code);
+  };
+  let unregisterAppLink = (): void => undefined;
+
+  app.on('second-instance', (_event, argv) => {
+    receiveLink(findResetCode(argv));
+    if (mainWindow === null || mainWindow.isDestroyed()) return;
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
+  });
+  // macOS 以事件傳遞連結
+  app.on('open-url', (event, url) => {
+    event.preventDefault();
+    receiveLink(parseResetLink(url));
+  });
+  receiveLink(findResetCode(process.argv));
 
   // 不在 before-quit 清理（早於視窗 close 會打斷草稿 flush）；改於 close 確認後與 will-quit 兜底（A5）
   app.on('will-quit', () => {
+    unregisterAppLink();
     void vaultSetup?.dispose();
     idleTimer?.stop();
     emailRecovery?.clearChallenge();
@@ -167,6 +221,7 @@ if (!app.requestSingleInstanceLock()) {
 
   void app.whenReady().then(async () => {
     configureApplicationMenu();
+    unregisterAppLink = await registerAppLink();
 
     const memSession = session.fromPartition(SESSION_PARTITION);
 
@@ -191,6 +246,47 @@ if (!app.requestSingleInstanceLock()) {
     });
     idleTimer = timer;
 
+    const imagePicker = new ImagePicker({
+      watchUnlock: () => manager.watchCurrentUnlock(),
+      showDialog: async () => {
+        const options: Electron.OpenDialogOptions = {
+          title: '選擇要插入的圖片',
+          buttonLabel: '插入',
+          filters: [{ name: '圖片', extensions: [...IMAGE_PICK_EXTENSIONS] }],
+          // 不把圖片留在 Windows 的「最近使用的檔案」
+          properties: ['openFile', 'multiSelections', 'dontAddToRecent'],
+        };
+        const result = mainWindow
+          ? await dialog.showOpenDialog(mainWindow, options)
+          : await dialog.showOpenDialog(options);
+        return result.canceled ? [] : result.filePaths;
+      },
+    });
+
+    const appearance = new AppearanceStore({
+      directory: join(app.getPath('userData'), 'appearance'),
+      settings: settingsStore,
+      watchUnlock: () => manager.watchCurrentUnlock(),
+      showDialog: async (slot) => {
+        const options: Electron.OpenDialogOptions = {
+          title: slot === 'wallpaper' ? '選擇背景圖片或影片' : '選擇角落立繪',
+          buttonLabel: '使用',
+          filters: [
+            {
+              name: slot === 'wallpaper' ? '圖片與影片' : '去背圖片',
+              extensions: [...MEDIA_PICK_EXTENSIONS[slot]],
+            },
+          ],
+          properties: ['openFile', 'dontAddToRecent'],
+        };
+        const result = mainWindow
+          ? await dialog.showOpenDialog(mainWindow, options)
+          : await dialog.showOpenDialog(options);
+        return result.canceled ? null : (result.filePaths[0] ?? null);
+      },
+    });
+    await appearance.initialize();
+
     const manager = new SessionManager({
       settingsStore,
       requestFlush: (request) => {
@@ -207,7 +303,10 @@ if (!app.requestSingleInstanceLock()) {
         timer.start();
         emailRecovery?.clearChallenge();
       },
-      onLocked: () => timer.stop(),
+      onLocked: () => {
+        timer.stop();
+        imagePicker.clear();
+      },
       onPendingWritesChanged: (pendingEntryIds) => {
         if (mainWindow !== null && !mainWindow.isDestroyed()) {
           mainWindow.webContents.send('entries:pending-writes-changed', { pendingEntryIds });
@@ -235,6 +334,10 @@ if (!app.requestSingleInstanceLock()) {
     registerAssetProtocol(memSession, {
       isUnlocked: () => manager.isUnlocked(),
       readAsset: (id) => manager.readAsset(id),
+    });
+    registerMediaProtocol(memSession, {
+      isUnlocked: () => manager.isUnlocked(),
+      resolve: (fileName) => appearance.resolve(fileName),
     });
 
     const activeSettings = settingsStore;
@@ -308,15 +411,18 @@ if (!app.requestSingleInstanceLock()) {
       'email-recovery:disable': ({ currentPassword }) => recovery.disable(currentPassword),
       'email-recovery:request-code': () => recovery.requestCode(),
       'email-recovery:reset-password': (input) => recovery.resetPassword(input),
+      'email-recovery:take-reset-link': () => resetLinks.take(),
 
       'entries:list': () => manager.listEntries(),
       'entries:get': ({ id }) => manager.getEntry(id),
       'entries:create': (input) => manager.createEntry(input),
       'entries:save': (input) => manager.saveEntry(input),
       'entries:delete': ({ id }) => manager.deleteEntry(id),
-      'entries:search': ({ query }) => manager.searchEntries(query),
+      'entries:search': ({ query, ...options }) => manager.searchEntries(query, options),
 
       'assets:import-image': (input) => manager.importImage(input),
+      'assets:pick-images': () => imagePicker.pick(),
+      'assets:read-picked-image': ({ pickId }) => imagePicker.read(pickId),
 
       'settings:get': () => activeSettings.getAppSettings(),
       'settings:update': async (patch) => {
@@ -333,6 +439,13 @@ if (!app.requestSingleInstanceLock()) {
             mainWindow?.setBackgroundColor(THEME_WINDOW_BACKGROUND[current.theme]);
           }
         }
+      },
+
+      'appearance:choose-media': async ({ slot }) =>
+        (await appearance.choose(slot)) ? activeSettings.getAppSettings() : null,
+      'appearance:remove-media': async ({ slot }) => {
+        await appearance.remove(slot);
+        return activeSettings.getAppSettings();
       },
 
       'system:copy-vault-path': () => {

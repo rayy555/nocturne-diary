@@ -20,7 +20,12 @@ export type IconName =
   | 'chevronRight'
   | 'search'
   | 'moon'
-  | 'image';
+  | 'image'
+  | 'star'
+  | 'starFilled'
+  | 'timeline'
+  | 'calendar'
+  | 'gallery';
 
 interface IconProps extends SVGProps<SVGSVGElement> {
   name: IconName;
@@ -142,6 +147,37 @@ export function Icon({ name, size = 16, ...rest }: IconProps) {
           <rect x="3" y="4" width="18" height="16" rx="2.5" />
           <circle cx="8.5" cy="9.5" r="1.5" />
           <path d="M21 16l-5-5L6 20" />
+        </>
+      )}
+      {(name === 'star' || name === 'starFilled') && (
+        <path
+          d="M12 3.6l2.6 5.27 5.82.85-4.21 4.1.99 5.8L12 16.88l-5.2 2.74.99-5.8-4.21-4.1 5.82-.85z"
+          fill={name === 'starFilled' ? 'currentColor' : 'none'}
+        />
+      )}
+      {name === 'timeline' && (
+        <>
+          <circle cx="6" cy="6" r="1.75" />
+          <circle cx="6" cy="18" r="1.75" />
+          <path d="M6 9.5v5" />
+          <path d="M11.5 6H20" />
+          <path d="M11.5 18H20" />
+          <path d="M11.5 12h5" />
+        </>
+      )}
+      {name === 'calendar' && (
+        <>
+          <rect x="3.5" y="5" width="17" height="15.5" rx="3" />
+          <path d="M3.5 10h17" />
+          <path d="M8 3v4" />
+          <path d="M16 3v4" />
+        </>
+      )}
+      {name === 'gallery' && (
+        <>
+          <path d="M4 14.5V6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v8.5" />
+          <path d="M8.5 15l3.2-4 2.3 2.6 1.5-1.6 2.5 3" />
+          <path d="M4 19.5h16" />
         </>
       )}
       {name === 'chevronLeft' && <path d="M15 18l-6-6 6-6" />}

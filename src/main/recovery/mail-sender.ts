@@ -9,6 +9,8 @@ export interface GmailCredentials {
 export interface MailMessage {
   subject: string;
   text: string;
+  /** 有提供時與純文字一起寄出（multipart/alternative），由郵件程式擇一顯示。 */
+  html?: string;
 }
 
 export interface MailSender {
@@ -62,6 +64,7 @@ export class GmailSender implements MailSender {
         to: credentials.email,
         subject: message.subject,
         text: message.text,
+        ...(message.html !== undefined ? { html: message.html } : {}),
         xMailer: false,
       });
     });

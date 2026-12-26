@@ -9,6 +9,10 @@ export interface EntrySearchState {
   error: ErrorCode | null;
 }
 
+interface StoredSearch extends EntrySearchState {
+  starredOnly: boolean;
+}
+
 const EMPTY: EntrySearchState = { result: null, error: null };
 
 /**
@@ -19,13 +23,14 @@ export function useEntrySearch(
   query: string,
   composing: boolean,
   entries: readonly EntrySummary[],
+  starredOnly: boolean,
 ): EntrySearchState {
-  const [state, setState] = useState<EntrySearchState>(EMPTY);
+  const [state, setState] = useState<StoredSearch>({ ...EMPTY, starredOnly });
   const trimmed = query.trim();
 
   useEffect(() => {
     if (trimmed.length === 0) {
-      setState(EMPTY);
+      setState({ ...EMPTY, starredOnly });
       return;
     }
     // 注音組字中的符號不是查詢內容
@@ -33,10 +38,15 @@ export function useEntrySearch(
 
     let stale = false;
     const timer = setTimeout(() => {
-      void window.nocturne.entries.search(trimmed).then((res) => {
+      const request = starredOnly
+        ? window.nocturne.entries.search(trimmed, { starredOnly })
+        : window.nocturne.entries.search(trimmed);
+      void request.then((res) => {
         if (stale) return;
         setState(
-          res.ok ? { result: res.value, error: null } : { result: null, error: res.error.code },
+          res.ok
+            ? { result: res.value, error: null, starredOnly }
+            : { result: null, error: res.error.code, starredOnly },
         );
       });
     }, SEARCH_DEBOUNCE_MS);
@@ -44,7 +54,8 @@ export function useEntrySearch(
       stale = true;
       clearTimeout(timer);
     };
-  }, [trimmed, composing, entries]);
+  }, [trimmed, composing, entries, starredOnly]);
 
-  return trimmed.length === 0 ? EMPTY : state;
+  // 剛切換搜尋範圍時，舊範圍的結果不能掛在新的標題底下
+  return trimmed.length === 0 || state.starredOnly !== starredOnly ? EMPTY : state;
 }

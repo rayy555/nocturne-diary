@@ -1,7 +1,7 @@
 /** Vault 磁碟格式與產品常數。修改任何「格式」常數前，必須先更新 docs/CRYPTO_STORAGE.md。 */
 
 /** 與 package.json 的 version 相同（由 contracts.test.ts 檢查）。 */
-export const APP_VERSION = '2.0.0';
+export const APP_VERSION = '2.1.0';
 
 // ── Vault 目錄 ────────────────────────────────────────────────
 export const VAULT_FORMAT = 'nocturne-vault';
@@ -61,7 +61,20 @@ export const EXCERPT_LENGTH = 80;
 export const IMAGE_MAX_EDGE_PX = 2048;
 export const IMAGE_WEBP_QUALITY = 0.82;
 export const IMAGE_MAX_SOURCE_BYTES = 50 * 1024 * 1024;
+/** 選圖對話框單次可選的張數上限。 */
+export const IMAGE_PICK_MAX_FILES = 50;
 export const IMAGE_MAX_OUTPUT_BYTES = 20 * 1024 * 1024;
 
 export const ASSET_SCHEME = 'nocturne-asset';
 export const ASSET_HOST = 'image';
+
+// ── 自訂背景與立繪 ─────────────────────────────────────────────
+export const MEDIA_SCHEME = 'nocturne-media';
+export const MEDIA_HOST = 'appearance';
+export const MEDIA_IMAGE_MAX_BYTES = 50 * 1024 * 1024;
+export const MEDIA_VIDEO_MAX_BYTES = 500 * 1024 * 1024;
+
+// ── 重設密碼連結 ───────────────────────────────────────────────
+/** 由作業系統轉交給 App 的連結，與上面兩個只在 App 內使用的協定無關。 */
+export const APP_LINK_SCHEME = 'nocturne';
+export const RESET_LINK_HOST = 'reset-password';

@@ -12,6 +12,10 @@ files:
 asar: true
 npmRebuild: false
 publish: null
+# macOS 與 Linux 的連結註冊；Windows 安裝版由 build/installer.nsh 寫入
+protocols:
+  - name: Nocturne
+    schemes: [nocturne]
 electronLanguages:
   - zh-TW
   - en-US

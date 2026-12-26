@@ -1,19 +1,22 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { TITLE_MAX_LENGTH } from '@shared/constants';
-import type { EntryId, LocalDate } from '@shared/entry';
+import type { EntryId, EntryMoment, LocalDate } from '@shared/entry';
+import { momentToCreatedAt } from '@shared/entry-moment';
 import { err, ok, type Result } from '@shared/result';
-import type { SidebarView } from '@shared/session';
+import { DEFAULT_APP_SETTINGS, type SidebarView } from '@shared/session';
 import { Button } from '../components/Button';
 import { Dialog } from '../components/Dialog';
 import { Icon } from '../components/Icon';
+import { Wallpaper } from '../components/Wallpaper';
 import { AutosaveController } from '../editor/autosave';
 import { EntryEditor, type EntryEditorHandle } from '../editor/EntryEditor';
-import { isSidebarOverlay } from '../lib/appearance';
-import { formatEntryDateLine, groupEntriesByLocalDate } from '../lib/dates';
+import { getMediaUrl, isSidebarOverlay, setWallpaperMode } from '../lib/appearance';
+import { groupEntriesByLocalDate } from '../lib/dates';
 import { getErrorMessage } from '../lib/error-messages';
-import { Sidebar } from '../sidebar/Sidebar';
+import { Sidebar, SIDEBAR_TABS } from '../sidebar/Sidebar';
 import { useJournalStore } from '../state/journal-store';
 import { useSessionStore } from '../state/session-store';
+import { EntryHeader, type SaveIndicator } from './EntryHeader';
 import { SettingsDialog } from './SettingsDialog';
 
 interface JournalProps {
@@ -42,19 +45,29 @@ export function Journal({ vaultPath }: JournalProps) {
   const cancelPendingOpen = useJournalStore((s) => s.cancelPendingOpen);
   const openBlankDraft = useJournalStore((s) => s.openBlankDraft);
 
-  const settings = useSessionStore((s) => s.settings);
+  const settings = useSessionStore((s) => s.settings) ?? DEFAULT_APP_SETTINGS;
   const updateSettings = useSessionStore((s) => s.updateSettings);
 
-  const sidebarOpen = settings?.sidebarOpen ?? true;
-  const sidebarView: SidebarView = settings?.sidebarView ?? 'timeline';
+  const sidebarOpen = settings.sidebarOpen;
+  // 解鎖才會掛載這個畫面，因此初始值就是「解鎖後預設檢視」；之後改設定不影響目前的檢視
+  const [sidebarView, setSidebarView] = useState<SidebarView>(settings.defaultView);
 
   const [focusMode, setFocusMode] = useState(false);
   const [focusTopbarVisible, setFocusTopbarVisible] = useState(false);
+  /** 鑑賞模式：只留下桌布與立繪。介面只是淡出，編輯器一直都在。 */
+  const [uiHidden, setUiHidden] = useState(false);
+  /** 讀不出來的背景或立繪檔名；換成別的檔案後就不再相符。 */
+  const [brokenMedia, setBrokenMedia] = useState<ReadonlySet<string>>(new Set());
   const [searchQuery, setSearchQuery] = useState('');
   const [searchFocusRequest, setSearchFocusRequest] = useState(0);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
-  const [deleteTarget, setDeleteTarget] = useState<{ id: EntryId; editorKey: string } | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<{
+    id: EntryId;
+    editorKey: string;
+    starred: boolean;
+  } | null>(null);
+  const [favoriteDeleteConfirmed, setFavoriteDeleteConfirmed] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [showSavingLabel, setShowSavingLabel] = useState(false);
   const [resolvingConflict, setResolvingConflict] = useState(false);
@@ -68,8 +81,17 @@ export function Journal({ vaultPath }: JournalProps) {
   const lateImageVersionRef = useRef(0);
   const cancelDeleteBtnRef = useRef<HTMLButtonElement | null>(null);
   const moreMenuWrapRef = useRef<HTMLDivElement | null>(null);
+  const galleryRef = useRef<HTMLButtonElement | null>(null);
+  const focusBeforeGalleryRef = useRef<HTMLElement | null>(null);
+
+  const isUsable = (media: typeof settings.wallpaper) =>
+    media !== null && !brokenMedia.has(media.fileName);
+  const wallpaper = isUsable(settings.wallpaper) ? settings.wallpaper : null;
+  const portrait = isUsable(settings.portrait) ? settings.portrait : null;
+  const hasWallpaper = wallpaper !== null;
 
   const deleteDialogOpen = deleteTarget !== null;
+  const guardFavoriteDelete = deleteTarget?.starred === true && settings.confirmFavoriteDelete;
 
   useEffect(() => {
     void loadInitial();
@@ -90,7 +112,7 @@ export function Journal({ vaultPath }: JournalProps) {
       entryId: EntryId | null,
       revision: number,
       localDate: LocalDate,
-      initialContent: { title: string; body: string },
+      initialContent: { title: string; body: string; starred: boolean },
       boundEditorKey: string,
     ): AutosaveController => {
       const controller = new AutosaveController({
@@ -98,9 +120,11 @@ export function Journal({ vaultPath }: JournalProps) {
         entryId,
         revision,
         localDate,
-        initialContent,
+        initialContent: { title: initialContent.title, body: initialContent.body },
+        initialStarred: initialContent.starred,
         onStatusChange: (status, errCode) => setSaveStatus(status, errCode),
-        onSaved: (res) => applySavedEntry(res.entry, boundEditorKey),
+        onSaved: (res) =>
+          applySavedEntry(res.entry, boundEditorKey, controller.getPendingMoment() !== null),
       });
       controllerRef.current = controller;
       return controller;
@@ -121,7 +145,7 @@ export function Journal({ vaultPath }: JournalProps) {
       active.id,
       active.revision,
       active.localDate,
-      { title: active.title, body: active.body },
+      { title: active.title, body: active.body, starred: active.starred },
       boundEditorKey,
     );
     return () => {
@@ -178,11 +202,45 @@ export function Journal({ vaultPath }: JournalProps) {
     }
   }, [focusMode]);
 
+  // 毛玻璃只在解鎖後的主畫面啟用；卸載（上鎖）時立即移除
+  useLayoutEffect(() => {
+    setWallpaperMode(hasWallpaper);
+    return () => setWallpaperMode(false);
+  }, [hasWallpaper]);
+
+  const reportBrokenMedia = useCallback(
+    (fileName: string, message: string) => {
+      setBrokenMedia((prev) => new Set(prev).add(fileName));
+      setImageError(message);
+    },
+    [setImageError],
+  );
+
+  const enterGallery = useCallback(() => {
+    const focused = document.activeElement;
+    focusBeforeGalleryRef.current =
+      focused instanceof HTMLElement && focused.closest('.writing-pane') ? focused : null;
+    setMoreMenuOpen(false);
+    setUiHidden(true);
+  }, []);
+  const leaveGallery = useCallback(() => setUiHidden(false), []);
+
+  // 介面淡出時是 inert，不會把字打進看不見的編輯器；恢復後把焦點還給原本的位置
+  useEffect(() => {
+    if (!uiHidden) return;
+    galleryRef.current?.focus();
+    return () => {
+      const target = focusBeforeGalleryRef.current;
+      if (target?.isConnected) target.focus({ preventScroll: true });
+      else editorRef.current?.focus();
+    };
+  }, [uiHidden]);
+
   // 換主題、字體或字級只改 CSS 變數；編輯器保留原狀，只需重新量測行高
   useEffect(() => {
     const frame = requestAnimationFrame(() => editorRef.current?.requestMeasure());
     return () => cancelAnimationFrame(frame);
-  }, [settings?.theme, settings?.fontFamily, settings?.fontSize]);
+  }, [settings.theme, settings.fontFamily, settings.fontSize, hasWallpaper]);
 
   /** 共用「離開目前篇目」保護：先 flush，未存妥（衝突／錯誤）時留在原篇（A2）。 */
   const leaveCurrentEntry = useCallback(async (next: () => void | Promise<void>) => {
@@ -254,17 +312,51 @@ export function Journal({ vaultPath }: JournalProps) {
   const handleChangeSidebarView = useCallback(
     (view: SidebarView) => {
       setSearchQuery('');
-      void updateSettings({ sidebarView: view, sidebarOpen: true });
+      setSidebarView(view);
+      if (!(useSessionStore.getState().settings?.sidebarOpen ?? true)) {
+        void updateSettings({ sidebarOpen: true });
+      }
     },
     [updateSettings],
   );
+
+  const handleToggleStar = useCallback(() => {
+    const current = useJournalStore.getState().active;
+    const controller = controllerRef.current;
+    if (!current || !controller) return;
+    const starred = !current.starred;
+    updateActiveDraft({ starred });
+    controller.setStarred(starred);
+  }, [updateActiveDraft]);
+
+  /** 改日期或時間；與尚未存妥的文字走同一條佇列，時間軸與日曆在存好後重新分組。 */
+  const handleChangeMoment = useCallback(
+    (moment: EntryMoment) => {
+      const current = useJournalStore.getState().active;
+      const controller = controllerRef.current;
+      if (!current || !controller) return;
+      updateActiveDraft({
+        localDate: moment.localDate,
+        createdAt: momentToCreatedAt(moment, current.tzOffsetMinutes, current.createdAt),
+      });
+      controller.setMoment(moment);
+    },
+    [updateActiveDraft],
+  );
+
+  const handleInsertImage = useCallback(() => {
+    void editorRef.current?.pickImages();
+  }, []);
 
   // 上鎖與關閉前的 flush 合約：衝突草稿另存新篇，且無論成功或失敗都必須回報 flushComplete（A3）
   useEffect(() => {
     return window.nocturne.session.onFlushRequested((req) => {
       void (async () => {
         try {
-          await controllerRef.current?.flushForLockOrQuit();
+          await Promise.all([
+            controllerRef.current?.flushForLockOrQuit(),
+            useSessionStore.getState().flushSettings(),
+          ]);
         } finally {
           await window.nocturne.session.flushComplete(req.requestId);
         }
@@ -277,21 +369,29 @@ export function Journal({ vaultPath }: JournalProps) {
     const handleBlur = () => {
       void controllerRef.current?.flush();
     };
+    const isComposing = (e: KeyboardEvent) =>
+      e.isComposing || titleComposingRef.current || (editorRef.current?.isComposing() ?? false);
     const handleKeyDown = (e: KeyboardEvent) => {
+      const isGalleryShortcut =
+        (e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'h';
+      // 鑑賞模式中介面看不見，除了恢復以外的快捷鍵都不作用
+      if (uiHidden) {
+        if (e.key === 'Escape' || isGalleryShortcut) {
+          e.preventDefault();
+          if (!e.repeat) leaveGallery();
+        } else if (e.ctrlKey || e.metaKey) {
+          e.preventDefault();
+        }
+        return;
+      }
+
       // Esc 離開專注模式（輸入法組字中或開啟對話框時除外）
       if (e.key === 'Escape') {
         if (moreMenuOpen) {
           setMoreMenuOpen(false);
           return;
         }
-        if (
-          focusMode &&
-          !settingsOpen &&
-          !deleteDialogOpen &&
-          !e.isComposing &&
-          !titleComposingRef.current &&
-          !editorRef.current?.isComposing()
-        ) {
+        if (focusMode && !settingsOpen && !deleteDialogOpen && !isComposing(e)) {
           e.preventDefault();
           setFocusMode(false);
           setFocusTopbarVisible(false);
@@ -322,6 +422,20 @@ export function Journal({ vaultPath }: JournalProps) {
         return;
       }
 
+      if (isGalleryShortcut) {
+        // 介面會變成 inert 並失去焦點，組到一半的字會被打斷
+        if (isComposing(e)) return;
+        e.preventDefault();
+        if (hasWallpaper && !e.repeat) enterGallery();
+        return;
+      }
+
+      if (e.shiftKey && key === 'i') {
+        e.preventDefault();
+        if (!e.repeat) handleInsertImage();
+        return;
+      }
+
       if (e.shiftKey) return;
 
       if (key === 's') {
@@ -341,14 +455,16 @@ export function Journal({ vaultPath }: JournalProps) {
         if (!focusMode) {
           handleToggleSidebar();
         }
-      } else if (key === '1') {
+      } else if (key === 'd') {
         e.preventDefault();
-        if (focusMode) setFocusMode(false);
-        handleChangeSidebarView('timeline');
-      } else if (key === '2') {
-        e.preventDefault();
-        if (focusMode) setFocusMode(false);
-        handleChangeSidebarView('calendar');
+        if (!e.repeat) handleToggleStar();
+      } else {
+        const tab = SIDEBAR_TABS.find((item) => item.key === key);
+        if (tab) {
+          e.preventDefault();
+          if (focusMode) setFocusMode(false);
+          handleChangeSidebarView(tab.view);
+        }
       }
     };
     window.addEventListener('blur', handleBlur);
@@ -362,10 +478,16 @@ export function Journal({ vaultPath }: JournalProps) {
     settingsOpen,
     deleteDialogOpen,
     moreMenuOpen,
+    uiHidden,
+    hasWallpaper,
+    enterGallery,
+    leaveGallery,
     handleCreateToday,
     handleOpenSearch,
     handleToggleSidebar,
     handleChangeSidebarView,
+    handleToggleStar,
+    handleInsertImage,
   ]);
 
   const handleTitleChange = (nextTitle: string, isComposing: boolean) => {
@@ -441,6 +563,7 @@ export function Journal({ vaultPath }: JournalProps) {
       setDeleteTarget(null);
       return;
     }
+    if (guardFavoriteDelete && !favoriteDeleteConfirmed) return;
 
     const targetId = deleteTarget.id;
     const targetEditorKey = deleteTarget.editorKey;
@@ -476,10 +599,16 @@ export function Journal({ vaultPath }: JournalProps) {
             targetId,
             currentController?.getRevision() ?? currentActive.revision,
             currentActive.localDate,
-            lastSavedContent,
+            {
+              ...lastSavedContent,
+              starred: currentController?.getSavedStarred() ?? currentActive.starred,
+            },
             targetEditorKey,
           );
           rebuilt.schedule(snapshotDraft, false);
+          rebuilt.setStarred(currentActive.starred);
+          const pendingMoment = currentController?.getPendingMoment();
+          if (pendingMoment) rebuilt.setMoment(pendingMoment);
         }
         setActionError(delRes.error.code);
         setDeleteTarget(null);
@@ -512,10 +641,13 @@ export function Journal({ vaultPath }: JournalProps) {
     setConflictError(null);
     try {
       const body = editorRef.current?.getBody() ?? active.body;
+      const pendingMoment = controllerRef.current?.getPendingMoment();
       const res = await window.nocturne.entries.create({
         localDate: active.localDate,
+        ...(pendingMoment ? { moment: pendingMoment } : {}),
         title: active.title,
         body,
+        ...(active.starred ? { starred: true } : {}),
       });
       if (!res.ok) {
         setConflictError(getErrorMessage(res.error.code));
@@ -535,41 +667,32 @@ export function Journal({ vaultPath }: JournalProps) {
 
   const canDeleteCurrent = (controllerRef.current?.getEntryId() ?? active?.id ?? null) !== null;
 
-  const renderSaveStatus = () => {
-    if (saveStatus === 'pending') {
-      return (
-        <span className="save-status save-status--warn" role="status">
-          磁碟無法寫入，持續重試中
-        </span>
-      );
-    }
-    if (saveStatus === 'error' && saveErrorCode) {
-      return (
-        <span className="save-status save-status--warn" role="alert">
-          {getErrorMessage(saveErrorCode)}
-        </span>
-      );
-    }
-    if (showSavingLabel) {
-      return (
-        <span className="save-status" role="status">
-          儲存中…
-        </span>
-      );
-    }
-    if (saveStatus === 'saved') {
-      return (
-        <span className="save-status" role="status">
-          已儲存
-        </span>
-      );
-    }
-    return null;
-  };
+  const saveWarning =
+    saveStatus === 'pending'
+      ? '磁碟無法寫入，持續重試中'
+      : saveStatus === 'error' && saveErrorCode
+        ? getErrorMessage(saveErrorCode)
+        : null;
+  const saveIndicator: SaveIndicator | null =
+    saveWarning !== null || saveStatus === 'conflict'
+      ? { tone: 'warn', label: '尚未存妥' }
+      : showSavingLabel
+        ? { tone: 'saving', label: '儲存中…' }
+        : saveStatus === 'saved'
+          ? { tone: 'saved', label: '已儲存' }
+          : null;
+  // 存檔有問題時頂列一定看得到，不因專注模式而隱藏
+  const topbarVisible = focusTopbarVisible || moreMenuOpen || saveWarning !== null;
 
   return (
     <div
-      className={`journal-shell${focusMode ? ' journal-shell--focus' : ''}`}
+      className={[
+        'journal-shell',
+        focusMode ? 'journal-shell--focus' : '',
+        uiHidden ? 'journal-shell--gallery' : '',
+      ]
+        .filter(Boolean)
+        .join(' ')}
       onMouseMove={(e) => {
         if (!focusMode) return;
         const inTopZone = e.clientY <= 48;
@@ -578,13 +701,30 @@ export function Journal({ vaultPath }: JournalProps) {
         }
       }}
     >
+      {wallpaper && (
+        <Wallpaper
+          media={wallpaper}
+          parallax={settings.wallpaperParallax}
+          onError={() => {
+            setUiHidden(false);
+            reportBrokenMedia(
+              wallpaper.fileName,
+              '無法顯示自訂背景，可能是不支援的影片編碼。請到「設定 → 外觀」更換。',
+            );
+          }}
+        />
+      )}
+
       <Sidebar
         open={!focusMode && sidebarOpen}
+        concealed={uiHidden}
         view={sidebarView}
+        pinFavorites={settings.pinFavorites}
         entries={entries}
         activeEntryId={active?.id ?? null}
         unreadableCount={unreadableCount}
         onChangeView={handleChangeSidebarView}
+        onSearchAll={() => setSidebarView('timeline')}
         onSelectEntry={handleSelectEntry}
         onCreateToday={handleCreateToday}
         onCreateForDate={handleCreateForDate}
@@ -596,9 +736,24 @@ export function Journal({ vaultPath }: JournalProps) {
         onLeaveSearch={handleLeaveSearch}
       />
 
-      <div className="journal-main">
+      <div className="journal-main" inert={uiHidden}>
+        {portrait && (
+          <img
+            className="portrait"
+            src={getMediaUrl(portrait)}
+            alt=""
+            aria-hidden="true"
+            draggable={false}
+            onError={() =>
+              reportBrokenMedia(
+                portrait.fileName,
+                '無法顯示角落立繪。請到「設定 → 外觀」更換。',
+              )
+            }
+          />
+        )}
         <header
-          className={`topbar${focusMode ? ' topbar--focus' : ''}${focusMode && (focusTopbarVisible || moreMenuOpen) ? ' topbar--focus-visible' : ''}`}
+          className={`topbar${focusMode ? ' topbar--focus' : ''}${focusMode && topbarVisible ? ' topbar--focus-visible' : ''}`}
         >
           <div className="topbar__left">
             {!focusMode && (
@@ -612,10 +767,64 @@ export function Journal({ vaultPath }: JournalProps) {
                 <Icon name="menu" size={17} />
               </button>
             )}
+            {saveWarning !== null && (
+              <span className="save-warning" role="alert">
+                {saveWarning}
+              </span>
+            )}
           </div>
           <div className="topbar__right">
-            {renderSaveStatus()}
-            {canDeleteCurrent && (
+            {active && (
+              <>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  // 用滑鼠點時不奪走編輯器焦點，游標與正在組的字都留在原處
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={handleInsertImage}
+                  aria-label="插入圖片"
+                  title="插入圖片（Ctrl+Shift+I）"
+                >
+                  <Icon name="image" size={17} />
+                </button>
+                <button
+                  type="button"
+                  className={`star-btn${active.starred ? ' star-btn--on' : ''}`}
+                  aria-pressed={active.starred}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={handleToggleStar}
+                  title={active.starred ? '取消珍藏（Ctrl+D）' : '珍藏這篇（Ctrl+D）'}
+                >
+                  <Icon name={active.starred ? 'starFilled' : 'star'} size={16} />
+                  <span>{active.starred ? '已珍藏' : '珍藏'}</span>
+                </button>
+              </>
+            )}
+            <button
+              type="button"
+              className={`icon-btn${focusMode ? ' icon-btn--active' : ''}`}
+              onClick={() => {
+                setFocusMode((prev) => !prev);
+                setFocusTopbarVisible(false);
+              }}
+              aria-label={focusMode ? '離開專注模式' : '專注模式'}
+              title={focusMode ? '離開專注模式（Esc）' : '專注模式（Ctrl+Shift+F）'}
+            >
+              <Icon name="focus" size={17} />
+            </button>
+            {hasWallpaper && (
+              <button
+                type="button"
+                className="icon-btn"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={enterGallery}
+                aria-label="隱藏介面（鑑賞桌布）"
+                title="隱藏介面（鑑賞桌布，Ctrl+Shift+H）"
+              >
+                <Icon name="gallery" size={17} />
+              </button>
+            )}
+            {active && (
               <div ref={moreMenuWrapRef} className="more-menu-wrap">
                 <button
                   type="button"
@@ -633,43 +842,51 @@ export function Journal({ vaultPath }: JournalProps) {
                     <button
                       type="button"
                       role="menuitem"
-                      className="more-menu__item more-menu__item--danger"
+                      className="more-menu__item"
                       onClick={() => {
                         setMoreMenuOpen(false);
-                        const current = useJournalStore.getState().active;
-                        const id = controllerRef.current?.getEntryId() ?? current?.id ?? null;
-                        if (current && id !== null) {
-                          // 鎖定刪除目標並作廢進行中的開篇請求（A3）
-                          cancelPendingOpen();
-                          setDeleteTarget({ id, editorKey: current.editorKey });
-                        }
+                        handleInsertImage();
                       }}
                     >
-                      <Icon name="trash" size={15} />
-                      <span>刪除這篇</span>
+                      <Icon name="image" size={15} />
+                      <span>插入圖片</span>
+                      <kbd className="more-menu__kbd">Ctrl Shift I</kbd>
                     </button>
+                    {canDeleteCurrent && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="more-menu__item more-menu__item--danger"
+                        onClick={() => {
+                          setMoreMenuOpen(false);
+                          const current = useJournalStore.getState().active;
+                          const id = controllerRef.current?.getEntryId() ?? current?.id ?? null;
+                          if (current && id !== null) {
+                            // 鎖定刪除目標並作廢進行中的開篇請求（A3）
+                            cancelPendingOpen();
+                            setFavoriteDeleteConfirmed(false);
+                            setDeleteTarget({
+                              id,
+                              editorKey: current.editorKey,
+                              starred: current.starred,
+                            });
+                          }
+                        }}
+                      >
+                        <Icon name="trash" size={15} />
+                        <span>刪除這篇</span>
+                      </button>
+                    )}
                   </div>
                 )}
               </div>
             )}
             <button
               type="button"
-              className={`icon-btn${focusMode ? ' icon-btn--active' : ''}`}
-              onClick={() => {
-                setFocusMode((prev) => !prev);
-                setFocusTopbarVisible(false);
-              }}
-              aria-label={focusMode ? '離開專注模式' : '專注模式'}
-              title={focusMode ? '離開專注模式' : '專注模式'}
-            >
-              <Icon name="focus" size={17} />
-            </button>
-            <button
-              type="button"
               className="icon-btn"
               onClick={handleLock}
               aria-label="上鎖"
-              title="上鎖"
+              title="上鎖（Ctrl+L）"
             >
               <Icon name="lock" size={17} />
             </button>
@@ -736,9 +953,15 @@ export function Journal({ vaultPath }: JournalProps) {
             </div>
           ) : active ? (
             <div className="writing-measure">
-              <div className="entry-dateline">
-                {formatEntryDateLine(active.localDate, active.createdAt, active.tzOffsetMinutes)}
-              </div>
+              <EntryHeader
+                key={active.editorKey}
+                localDate={active.localDate}
+                createdAt={active.createdAt}
+                tzOffsetMinutes={active.tzOffsetMinutes}
+                body={active.body}
+                save={saveIndicator}
+                onChangeMoment={handleChangeMoment}
+              />
               <input
                 type="text"
                 className="entry-title-input"
@@ -782,6 +1005,18 @@ export function Journal({ vaultPath }: JournalProps) {
         </main>
       </div>
 
+      {uiHidden && (
+        <button
+          ref={galleryRef}
+          type="button"
+          className="gallery-exit"
+          aria-label="顯示介面"
+          onClick={leaveGallery}
+        >
+          <span className="gallery-exit__hint">點一下或按 Esc 回到日記</span>
+        </button>
+      )}
+
       <SettingsDialog
         open={settingsOpen}
         vaultPath={vaultPath}
@@ -790,13 +1025,30 @@ export function Journal({ vaultPath }: JournalProps) {
 
       <Dialog
         open={deleteDialogOpen}
-        title="刪除這篇日記"
+        title={guardFavoriteDelete ? '刪除珍藏的日記' : '刪除這篇日記'}
         onClose={() => {
           if (!deleting) setDeleteTarget(null);
         }}
       >
         <div className="stack stack--md">
+          {guardFavoriteDelete && (
+            <p className="favorite-warning">
+              <Icon name="starFilled" size={15} />
+              <span>這是你珍藏的日記。</span>
+            </p>
+          )}
           <p className="card__desc">刪除後無法復原。只用在這篇的圖片也會一併刪除。</p>
+          {guardFavoriteDelete && (
+            <label className="checkbox-row">
+              <input
+                type="checkbox"
+                checked={favoriteDeleteConfirmed}
+                disabled={deleting}
+                onChange={(e) => setFavoriteDeleteConfirmed(e.target.checked)}
+              />
+              <span>我確定要刪除這篇珍藏的日記</span>
+            </label>
+          )}
           <div className="row row--between">
             <Button
               ref={cancelDeleteBtnRef}
@@ -808,7 +1060,7 @@ export function Journal({ vaultPath }: JournalProps) {
             </Button>
             <Button
               variant="danger"
-              disabled={deleting}
+              disabled={deleting || (guardFavoriteDelete && !favoriteDeleteConfirmed)}
               onClick={() => void handleConfirmDelete()}
             >
               {deleting ? '正在刪除…' : '刪除'}

@@ -2,6 +2,7 @@ import { AUTOSAVE_DEBOUNCE_MS, AUTOSAVE_MAX_WAIT_MS } from '@shared/constants';
 import type {
   CreateEntryInput,
   EntryId,
+  EntryMoment,
   LocalDate,
   SaveEntryInput,
   SaveEntryResult,
@@ -39,6 +40,8 @@ export interface AutosaveControllerOptions {
   revision: number;
   localDate?: LocalDate;
   initialContent: DraftContent;
+  /** 磁碟上目前的珍藏狀態。 */
+  initialStarred?: boolean;
   debounceMs?: number;
   maxWaitMs?: number;
   retryMs?: number;
@@ -73,7 +76,7 @@ function sameContent(a: DraftContent, b: DraftContent): boolean {
  */
 export class AutosaveController {
   private readonly api: AutosaveApi;
-  private readonly localDate?: LocalDate;
+  private localDate?: LocalDate;
   private readonly debounceMs: number;
   private readonly maxWaitMs: number;
   private readonly retryMs: number;
@@ -85,6 +88,10 @@ export class AutosaveController {
   private revision: number;
   private lastSaved: DraftContent;
   private latestDraft: DraftContent;
+  private savedStarred: boolean;
+  private latestStarred: boolean;
+  /** 尚未存好的日期與時間；null 表示與磁碟相同。 */
+  private latestMoment: EntryMoment | null = null;
   private status: AutosaveStatus = 'idle';
   private cancelled = false;
   private composing = false;
@@ -103,6 +110,8 @@ export class AutosaveController {
     this.localDate = options.localDate;
     this.lastSaved = { ...options.initialContent };
     this.latestDraft = { ...options.initialContent };
+    this.savedStarred = options.initialStarred ?? false;
+    this.latestStarred = this.savedStarred;
     this.debounceMs = options.debounceMs ?? AUTOSAVE_DEBOUNCE_MS;
     this.maxWaitMs = options.maxWaitMs ?? AUTOSAVE_MAX_WAIT_MS;
     this.retryMs = options.retryMs ?? DEFAULT_RETRY_MS;
@@ -131,6 +140,49 @@ export class AutosaveController {
     return { ...this.lastSaved };
   }
 
+  getSavedStarred(): boolean {
+    return this.savedStarred;
+  }
+
+  /**
+   * 珍藏與文字共用同一條儲存佇列：一起送出、沿用同一個 revision，因此不會與進行中的儲存衝突，
+   * 也不會漏掉還沒存的文字。空白稿只先記住，等第一次有內容時隨 create 寫入。
+   */
+  setStarred(starred: boolean): void {
+    this.latestStarred = starred;
+    this.sendMetadata();
+  }
+
+  getPendingMoment(): EntryMoment | null {
+    return this.latestMoment;
+  }
+
+  /** 修改日期或時間，與珍藏走同一條佇列；尚未存妥的文字會在同一次儲存中送出。 */
+  setMoment(moment: EntryMoment): void {
+    this.latestMoment = { ...moment };
+    this.sendMetadata();
+  }
+
+  private sendMetadata(): void {
+    if (this.cancelled) return;
+    if (this.status === 'conflict') return;
+
+    if (!this.hasPendingChanges()) {
+      this.settleUnchanged();
+      return;
+    }
+    if (this.dirtySinceMs === null) {
+      this.dirtySinceMs = this.timers.now();
+    }
+    if (this.inFlight === null) {
+      this.setStatus('dirty');
+    }
+    // 組字中不送出，由 compositionend 後的 schedule 一併處理
+    if (!this.composing) {
+      this.triggerSend();
+    }
+  }
+
   /** 主行程通知這篇已從記憶體佇列寫入磁碟。期間若有新輸入，狀態不是 pending，交由後續儲存決定。 */
   markDurable(): void {
     if (!this.cancelled && this.status === 'pending') {
@@ -150,11 +202,7 @@ export class AutosaveController {
     }
 
     if (!this.hasPendingChanges()) {
-      this.clearTimers();
-      this.dirtySinceMs = null;
-      if (this.inFlight === null && (this.status === 'dirty' || this.status === 'error')) {
-        this.setStatus(this.entryId === null ? 'idle' : 'saved');
-      }
+      this.settleUnchanged();
       return;
     }
 
@@ -248,16 +296,21 @@ export class AutosaveController {
     ) {
       this.conflictFlushed = true;
       const snapshot = { ...this.latestDraft };
+      const snapshotStarred = this.latestStarred;
       try {
         const res = await this.api.create({
           ...(this.localDate !== undefined ? { localDate: this.localDate } : {}),
+          ...(this.latestMoment ? { moment: this.latestMoment } : {}),
           title: snapshot.title,
           body: snapshot.body,
+          ...(snapshotStarred ? { starred: true } : {}),
         });
         if (res.ok) {
           this.entryId = res.value.entry.id;
           this.revision = res.value.entry.revision;
           this.lastSaved = snapshot;
+          this.savedStarred = snapshotStarred;
+          this.latestMoment = null;
           this.onSaved?.(res.value);
           this.setStatus(res.value.durability === 'pending' ? 'pending' : 'saved');
           return true;
@@ -287,7 +340,20 @@ export class AutosaveController {
     if (this.entryId === null && isBlankDraft(this.latestDraft)) {
       return false;
     }
-    return !sameContent(this.latestDraft, this.lastSaved);
+    return (
+      this.latestMoment !== null ||
+      this.latestStarred !== this.savedStarred ||
+      !sameContent(this.latestDraft, this.lastSaved)
+    );
+  }
+
+  /** 草稿已回到與磁碟相同：取消排程，並收掉「儲存中」或錯誤狀態。 */
+  private settleUnchanged(): void {
+    this.clearTimers();
+    this.dirtySinceMs = null;
+    if (this.inFlight === null && (this.status === 'dirty' || this.status === 'error')) {
+      this.setStatus(this.entryId === null ? 'idle' : 'saved');
+    }
   }
 
   private triggerSend(): void {
@@ -302,6 +368,8 @@ export class AutosaveController {
 
     this.clearTimers();
     const snapshot: DraftContent = { ...this.latestDraft };
+    const snapshotStarred = this.latestStarred;
+    const snapshotMoment = this.latestMoment;
     this.setStatus('saving');
 
     const run = async (): Promise<void> => {
@@ -311,14 +379,18 @@ export class AutosaveController {
           this.entryId === null
             ? await this.api.create({
                 ...(this.localDate !== undefined ? { localDate: this.localDate } : {}),
+                ...(snapshotMoment ? { moment: snapshotMoment } : {}),
                 title: snapshot.title,
                 body: snapshot.body,
+                ...(snapshotStarred ? { starred: true } : {}),
               })
             : await this.api.save({
                 id: this.entryId,
                 baseRevision: this.revision,
                 title: snapshot.title,
                 body: snapshot.body,
+                ...(snapshotStarred !== this.savedStarred ? { starred: snapshotStarred } : {}),
+                ...(snapshotMoment ? { moment: snapshotMoment } : {}),
               });
       } catch {
         // API 例外轉為 error，不得讓狀態卡在 saving 或 flush reject（B2）
@@ -333,6 +405,10 @@ export class AutosaveController {
         this.entryId = res.value.entry.id;
         this.revision = res.value.entry.revision;
         this.lastSaved = snapshot;
+        this.savedStarred = snapshotStarred;
+        this.localDate = res.value.entry.localDate;
+        // 送出期間又改了一次時保留較新的
+        if (this.latestMoment === snapshotMoment) this.latestMoment = null;
         this.onSaved?.(res.value);
 
         if (this.cancelled) return;

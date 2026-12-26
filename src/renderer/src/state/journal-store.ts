@@ -16,6 +16,7 @@ export interface ActiveEntryDraft {
   revision: number;
   title: string;
   body: string;
+  starred: boolean;
 }
 
 export interface OpenEntryOptions {
@@ -49,9 +50,14 @@ interface JournalStoreState {
   openEntry(id: EntryId, options?: OpenEntryOptions): Promise<OpenEntryOutcome>;
   cancelPendingOpen(): void;
   openBlankDraft(localDate?: LocalDate): void;
-  updateActiveDraft(patch: { title?: string; body?: string }): void;
-  /** 僅在 editorKey 與目前 active 相符時才更新 active 的 id 與中繼資料（A4）。 */
-  applySavedEntry(entry: EntrySummary, editorKey?: string): void;
+  updateActiveDraft(
+    patch: Partial<Pick<ActiveEntryDraft, 'title' | 'body' | 'starred' | 'localDate' | 'createdAt'>>,
+  ): void;
+  /**
+   * 僅在 editorKey 與目前 active 相符時才更新 active 的 id 與中繼資料（A4）。
+   * `keepMoment`：使用者又改了日期或時間、還沒存好，畫面不得退回剛存的舊值。
+   */
+  applySavedEntry(entry: EntrySummary, editorKey?: string, keepMoment?: boolean): void;
   removeEntryFromList(id: EntryId): void;
   setSaveStatus(status: AutosaveStatus, errorCode?: ErrorCode): void;
   setPendingEntryIds(ids: readonly EntryId[]): void;
@@ -79,6 +85,7 @@ function docToActive(doc: EntryDocument): ActiveEntryDraft {
     revision: doc.revision,
     title: doc.title,
     body: doc.body,
+    starred: doc.starred,
   };
 }
 
@@ -92,6 +99,7 @@ function blankActive(localDate: LocalDate): ActiveEntryDraft {
     revision: 0,
     title: '',
     body: '',
+    starred: false,
   };
 }
 
@@ -244,13 +252,12 @@ export const useJournalStore = create<JournalStoreState>((set, get) => ({
     set({
       active: {
         ...current,
-        ...(patch.title !== undefined ? { title: patch.title } : {}),
-        ...(patch.body !== undefined ? { body: patch.body } : {}),
+        ...patch,
       },
     });
   },
 
-  applySavedEntry(saved, editorKey) {
+  applySavedEntry(saved, editorKey, keepMoment = false) {
     set((state) => {
       const exists = state.entries.some((e) => e.id === saved.id);
       const nextEntries = exists
@@ -270,7 +277,7 @@ export const useJournalStore = create<JournalStoreState>((set, get) => ({
         ? {
             ...state.active!,
             id: saved.id,
-            createdAt: saved.createdAt,
+            ...(keepMoment ? {} : { localDate: saved.localDate, createdAt: saved.createdAt }),
             tzOffsetMinutes: saved.tzOffsetMinutes,
             revision: saved.revision,
           }

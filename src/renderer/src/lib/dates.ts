@@ -44,17 +44,31 @@ export function formatEntryTime(createdAt: string, tzOffsetMinutes: number): str
   return `${hh}:${mm}`;
 }
 
+/** 篇首日期，例如「2026 年 12 月 26 日 · 週六 · 17:18」；還沒存檔的空白稿沒有時間。 */
 export function formatEntryDateLine(
   localDate: LocalDate,
   createdAt: string | null,
   tzOffsetMinutes: number,
 ): string {
+  const { year, month, day } = parseLocalDateParts(localDate);
+  const parts = [
+    `${year} 年 ${month} 月 ${day} 日`,
+    getWeekdayName(localDate).replace('星期', '週'),
+    ...(createdAt ? [formatEntryTime(createdAt, tzOffsetMinutes)] : []),
+  ];
+  return parts.join(' · ');
+}
+
+/** 卡片上的精簡日期，例如「12/26」。 */
+export function formatShortDate(localDate: LocalDate): string {
   const { month, day } = parseLocalDateParts(localDate);
-  const weekday = getWeekdayName(localDate);
-  if (!createdAt) {
-    return `${month} 月 ${day} 日 ${weekday}`;
-  }
-  return `${month} 月 ${day} 日 ${weekday}  ${formatEntryTime(createdAt, tzOffsetMinutes)}`;
+  return `${month}/${day}`;
+}
+
+export function shiftLocalDate(localDate: LocalDate, days: number): LocalDate {
+  const { year, month, day } = parseLocalDateParts(localDate);
+  const shifted = new Date(Date.UTC(year, month - 1, day + days));
+  return formatLocalDate(shifted.getUTCFullYear(), shifted.getUTCMonth() + 1, shifted.getUTCDate());
 }
 
 function toChineseNumber(n: number): string {
@@ -71,6 +85,13 @@ export function formatTimelineDateHeading(localDate: LocalDate, currentYear: num
   const { year, month, day } = parseLocalDateParts(localDate);
   const md = `${toChineseNumber(month)}月${toChineseNumber(day)}日`;
   return year === currentYear ? md : `${year} 年${md}`;
+}
+
+/** 單獨出現、旁邊沒有日期標題時使用；不是今年才加上年份。 */
+export function formatFullDate(localDate: LocalDate, currentYear = new Date().getFullYear()): string {
+  const { year, month, day } = parseLocalDateParts(localDate);
+  const prefix = year === currentYear ? '' : `${year} 年 `;
+  return `${prefix}${month} 月 ${day} 日 ${getWeekdayName(localDate)}`;
 }
 
 export interface TimelineDayGroup {

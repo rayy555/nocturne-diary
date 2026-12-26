@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { _electron, expect, test, type ElectronApplication, type Page } from '@playwright/test';
 import { extractCode, startFakeSmtp } from '../helpers/fake-smtp';
+import { redirectMail } from './journal-helpers';
 
 const APP_PASSWORD = 'qwer tyui opas dfgh';
 const EMAIL = 'night.writer@gmail.com';
@@ -26,22 +27,6 @@ async function launch(root: string): Promise<Launched> {
     if (m.type() === 'error') errors.push(m.text());
   });
   return { app, page, errors };
-}
-
-/** 把主行程連往 smtp.gmail.com 的 DNS 與 TLS 轉到本機假 SMTP；產品程式碼本身沒有任何測試後門。 */
-async function redirectMail(app: ElectronApplication, port: number): Promise<void> {
-  await app.evaluate((_electronModule, smtpPort) => {
-    const tls = process.getBuiltinModule('node:tls');
-    const net = process.getBuiltinModule('node:net');
-    const dns = process.getBuiltinModule('node:dns');
-    type Callback = (error: Error | null, addresses?: string[]) => void;
-    const resolver = dns.Resolver.prototype as unknown as Record<string, unknown>;
-    resolver['resolve4'] = (_host: string, cb: Callback) => cb(null, ['127.0.0.1']);
-    resolver['resolve6'] = (_host: string, cb: Callback) =>
-      cb(Object.assign(new Error('no data'), { code: 'ENODATA' }));
-    (tls as unknown as Record<string, unknown>)['connect'] = (_options: unknown, cb: () => void) =>
-      net.connect({ host: '127.0.0.1', port: smtpPort }, cb);
-  }, port);
 }
 
 async function fillCreateWizard(launched: Launched, vaultDir: string, password: string): Promise<string> {

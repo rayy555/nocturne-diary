@@ -1,7 +1,7 @@
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { EmailRecoveryStatus } from '@shared/email-recovery';
+import type { EmailRecoveryStatus, ResetLink } from '@shared/email-recovery';
 import type { NocturneApi } from '@shared/ipc';
 import { ERROR_CODES, err, ok, type Result } from '@shared/result';
 import { DEFAULT_APP_SETTINGS, type SessionState } from '@shared/session';
@@ -68,9 +68,17 @@ function createMockNocturne(initialState: SessionState): NocturneApi {
       disable: vi.fn(async () => err('INTERNAL', '')),
       requestCode: vi.fn(async () => err('INTERNAL', '')),
       resetPassword: vi.fn(async () => err('INTERNAL', '')),
+      takeResetLink: vi.fn(async () => ok(null)),
+      onResetLinkReceived: vi.fn(() => () => undefined),
+    },
+    appearance: {
+      chooseMedia: vi.fn(async () => ok(null)),
+      removeMedia: vi.fn(async () => ok(DEFAULT_APP_SETTINGS)),
     },
     assets: {
       importImage: vi.fn(async () => err('LOCKED', 'locked')),
+      pickImages: vi.fn(async () => err('LOCKED', 'locked')),
+      readPickedImage: vi.fn(async () => err('LOCKED', 'locked')),
     },
     settings: {
       get: vi.fn(async () => ok(DEFAULT_APP_SETTINGS)),
@@ -268,6 +276,113 @@ describe('M3 畫面狀態切換、錯誤文案與建立流程', () => {
 
     await user.click(screen.getByRole('radio', { name: '離線恢復金鑰' }));
     expect(screen.getByRole('textbox', { name: '離線恢復金鑰' })).toBeTruthy();
+  });
+
+  describe('信中的重設連結', () => {
+    function setup(initial: SessionState, codeActive = true) {
+      const api = createMockNocturne(initial);
+      const status: EmailRecoveryStatus = {
+        ...EMAIL_RECOVERY_DISABLED,
+        state: 'enabled',
+        maskedEmail: 'n***@gmail.com',
+        codeExpiresInSeconds: codeActive ? 500 : null,
+      };
+      api.emailRecovery.getStatus = vi.fn(async () => ok(status));
+      let notify: () => void = () => undefined;
+      api.emailRecovery.onResetLinkReceived = vi.fn((listener) => {
+        notify = listener as () => void;
+        return () => undefined;
+      });
+      const receive = async (link: ResetLink) => {
+        vi.mocked(api.emailRecovery.takeResetLink).mockResolvedValueOnce(ok(link));
+        await act(async () => notify());
+      };
+      Object.defineProperty(window, 'nocturne', { value: api, configurable: true });
+      return { api, receive };
+    }
+    const locked: SessionState = { status: 'locked', vaultPath: 'C:/v', reason: 'startup' };
+
+    it('鎖定且有待驗證的驗證碼：開啟重設畫面並帶入，絕不自動送出，仍須輸入兩次新密碼', async () => {
+      const { api, receive } = setup(locked);
+      render(<App />);
+      await screen.findByRole('button', { name: '忘記密碼' });
+      await receive({ status: 'ready', code: '012345' });
+      const field = await screen.findByLabelText('6 位數驗證碼');
+      await waitFor(() => expect(field).toHaveProperty('value', '012345'));
+      expect(screen.getByText(/已從信中的連結帶入驗證碼/)).toBeTruthy();
+      await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText('新主密碼')));
+      const submit = screen.getByRole('button', { name: '重設密碼並解鎖' });
+      expect(submit).toHaveProperty('disabled', true);
+      expect(api.emailRecovery.resetPassword).not.toHaveBeenCalled();
+      // 套用後清空連結不重查狀態
+      expect(api.emailRecovery.getStatus).toHaveBeenCalledTimes(1);
+
+      const user = userEvent.setup();
+      await user.type(screen.getByLabelText('新主密碼'), 'brand-new-pass');
+      expect(submit).toHaveProperty('disabled', true);
+      // 輸入途中再點一次連結：只更新驗證碼，不清掉已輸入的密碼
+      await receive({ status: 'ready', code: '543210' });
+      await waitFor(() => expect(screen.getByLabelText('6 位數驗證碼')).toHaveProperty('value', '543210'));
+      expect(api.emailRecovery.getStatus).toHaveBeenCalledTimes(2);
+      expect(screen.getByLabelText('新主密碼')).toHaveProperty('value', 'brand-new-pass');
+      await user.type(screen.getByLabelText('再次輸入新主密碼'), 'brand-new-pass');
+      expect(api.emailRecovery.resetPassword).not.toHaveBeenCalled();
+      await user.click(submit);
+      expect(api.emailRecovery.resetPassword).toHaveBeenCalledWith({
+        code: '543210',
+        newPassword: 'brand-new-pass',
+      });
+    });
+
+    it('正在用離線恢復金鑰時點連結，切換到驗證碼並帶入', async () => {
+      const { receive } = setup(locked);
+      render(<App />);
+      const user = userEvent.setup();
+      await user.click(await screen.findByRole('button', { name: '忘記密碼' }));
+      await user.click(await screen.findByRole('radio', { name: '離線恢復金鑰' }));
+      await receive({ status: 'ready', code: '012345' });
+      await waitFor(() => expect(screen.getByLabelText('6 位數驗證碼')).toHaveProperty('value', '012345'));
+    });
+
+    it('失效的連結只提示，停在解鎖畫面；冷啟動帶入的連結在載入後處理', async () => {
+      const { api } = setup(locked, false);
+      vi.mocked(api.emailRecovery.takeResetLink).mockResolvedValueOnce(ok({ status: 'expired' }));
+      render(<App />);
+      expect((await screen.findByText(/這個重設連結已經失效/)).closest('[role="status"]')).toBeTruthy();
+      expect(screen.getByRole('button', { name: '解鎖' })).toBeTruthy();
+      expect(screen.queryByLabelText('6 位數驗證碼')).toBeNull();
+      await userEvent.setup().click(screen.getByRole('button', { name: '關閉提示' }));
+      expect(screen.queryByText(/這個重設連結已經失效/)).toBeNull();
+    });
+
+    it('已解鎖時只溫和提示，寫作畫面與未存內容不變', async () => {
+      const { receive } = setup({ status: 'unlocked', vaultPath: 'C:/v' });
+      render(<App />);
+      const title = await screen.findByLabelText('篇名');
+      await userEvent.setup().type(title, '寫到一半');
+      const editor = document.querySelector('.cm-editor');
+      await receive({ status: 'unlocked' });
+      expect(await screen.findByText(/寫作內容不受影響/)).toBeTruthy();
+      expect(screen.getByLabelText('篇名')).toHaveProperty('value', '寫到一半');
+      expect(document.querySelector('.cm-editor')).toBe(editor);
+      expect(screen.queryByText('重設主密碼')).toBeNull();
+    });
+
+    it('建立另一個日記庫途中收到連結時不打斷', async () => {
+      const { receive } = setup(locked);
+      render(<App />);
+      await screen.findByRole('button', { name: '忘記密碼' });
+      act(() =>
+        useSessionStore.getState().startCreateVault({
+          selectionId: '11111111-1111-4111-8111-111111111111',
+          kind: 'empty',
+          displayPath: 'D:/new',
+        } as never),
+      );
+      await receive({ status: 'ready', code: '012345' });
+      expect(screen.queryByLabelText('6 位數驗證碼')).toBeNull();
+      expect(useSessionStore.getState().screenOverride).toBe('create-vault');
+    });
   });
 
   it.each([

@@ -18,7 +18,8 @@ function makeEntry(overrides: Partial<EntrySummary> & { id: string }): EntrySumm
     revision: 1,
     title: '',
     excerpt: '',
-    hasImages: false,
+    firstImageAssetId: null,
+    starred: false,
     ...overrides,
   };
 }
@@ -37,7 +38,7 @@ describe('dates 純函式（閏年、跨年、23:59/00:01 與時區固定）', (
     expect(formatTimelineDateHeading('2026-12-26', 2026)).toBe('十二月二十六日');
     expect(formatTimelineDateHeading('2025-12-31', 2026)).toBe('2025 年十二月三十一日');
     expect(formatEntryDateLine('2024-02-29', '2024-02-29T15:59:00.000Z', 480)).toBe(
-      '2 月 29 日 星期四  23:59',
+      '2024 年 2 月 29 日 · 週四 · 23:59',
     );
   });
 

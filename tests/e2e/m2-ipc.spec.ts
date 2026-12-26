@@ -30,7 +30,12 @@ interface E2eNocturneApi {
     flushComplete(requestId: string): Promise<E2eResult<void>>;
   };
   entries: {
-    list(): Promise<E2eResult<{ entries: Array<{ id: string }>; unreadableCount: number }>>;
+    list(): Promise<
+      E2eResult<{
+        entries: Array<{ id: string; title: string; starred: boolean; localDate: string }>;
+        unreadableCount: number;
+      }>
+    >;
     get(id: string): Promise<E2eResult<{ id: string; title: string; body: string }>>;
     create(input: { title: string; body: string }): Promise<E2eResult<{ entry: { id: string } }>>;
     save(input: {
@@ -41,13 +46,29 @@ interface E2eNocturneApi {
     }): Promise<E2eResult<{ entry: { id: string; revision: number } }>>;
     search(query: string): Promise<E2eResult<{ total: number }>>;
   };
-  emailRecovery: { getStatus(): Promise<E2eResult<{ state: string }>> };
+  settings: {
+    update(patch: { wallpaperBlur?: number }): Promise<E2eResult<unknown>>;
+  };
+  emailRecovery: {
+    getStatus(): Promise<E2eResult<{ state: string }>>;
+    enable(input: {
+      currentPassword: string;
+      email: string;
+      appPassword: string;
+    }): Promise<E2eResult<{ state: string }>>;
+  };
+  appearance: {
+    chooseMedia(slot: 'wallpaper' | 'portrait'): Promise<E2eResult<unknown>>;
+    removeMedia(slot: 'wallpaper' | 'portrait'): Promise<E2eResult<unknown>>;
+  };
   assets: {
     importImage(input: {
       webp: Uint8Array;
       width: number;
       height: number;
     }): Promise<E2eResult<{ id: string; url: string }>>;
+    pickImages(): Promise<E2eResult<Array<{ pickId: string; name: string }>>>;
+    readPickedImage(pickId: string): Promise<E2eResult<Uint8Array>>;
   };
 }
 

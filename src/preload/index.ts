@@ -49,7 +49,7 @@ const api: NocturneApi = {
     create: (input) => invoke('entries:create', input),
     save: (input) => invoke('entries:save', input),
     delete: (id) => invoke('entries:delete', { id }),
-    search: (query) => invoke('entries:search', { query }),
+    search: (query, options) => invoke('entries:search', { query, ...options }),
     onPendingWritesChanged: (listener) => subscribe('entries:pending-writes-changed', listener),
   },
   emailRecovery: {
@@ -59,13 +59,22 @@ const api: NocturneApi = {
     disable: (currentPassword) => invoke('email-recovery:disable', { currentPassword }),
     requestCode: () => invoke('email-recovery:request-code'),
     resetPassword: (input) => invoke('email-recovery:reset-password', input),
+    takeResetLink: () => invoke('email-recovery:take-reset-link'),
+    onResetLinkReceived: (listener) =>
+      subscribe('email-recovery:reset-link-received', () => listener()),
   },
   assets: {
     importImage: (input) => invoke('assets:import-image', input),
+    pickImages: () => invoke('assets:pick-images'),
+    readPickedImage: (pickId) => invoke('assets:read-picked-image', { pickId }),
   },
   settings: {
     get: () => invoke('settings:get'),
     update: (patch) => invoke('settings:update', patch),
+  },
+  appearance: {
+    chooseMedia: (slot) => invoke('appearance:choose-media', { slot }),
+    removeMedia: (slot) => invoke('appearance:remove-media', { slot }),
   },
   system: {
     openExternal: (url) => invoke('system:open-external', { url }),

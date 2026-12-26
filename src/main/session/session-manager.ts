@@ -6,6 +6,7 @@ import type {
   EntryDocument,
   EntryId,
   EntryList,
+  EntrySearchOptions,
   EntrySearchResult,
   ImportedImage,
   ImportImageInput,
@@ -529,8 +530,8 @@ export class SessionManager {
     return this.withContentOp(() => this.entryRepo!.delete(id));
   }
 
-  async searchEntries(query: string): Promise<EntrySearchResult> {
-    return this.withContentOp(async () => this.entryRepo!.search(query));
+  async searchEntries(query: string, options?: EntrySearchOptions): Promise<EntrySearchResult> {
+    return this.withContentOp(async () => this.entryRepo!.search(query, options));
   }
 
   async importImage(input: ImportImageInput): Promise<ImportedImage> {

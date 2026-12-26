@@ -437,7 +437,7 @@ test('A3、A4、A5、A7：遲到圖片不污染空白稿；衝突後續寫上鎖
         timeout: 8_000,
       })
       .toContain('nocturne-asset');
-    const dateline = await p.locator('.entry-dateline').innerText();
+    const dateline = await p.locator('.entry-date__button').innerText();
     expect(dateline).not.toMatch(/\d\d:\d\d/);
 
     // 在空白稿貼圖並立刻 Ctrl+N，原篇不得增加第二張圖

@@ -14,7 +14,8 @@ const PRODUCTION_CSP = [
   "script-src 'self'",
   // CodeMirror 於執行期注入 <style>，因此 style 需要 'unsafe-inline'。
   "style-src 'self' 'unsafe-inline'",
-  "img-src 'self' nocturne-asset:",
+  "img-src 'self' nocturne-asset: nocturne-media:",
+  'media-src nocturne-media:',
   "font-src 'self'",
   "connect-src 'none'",
   "base-uri 'none'",

@@ -7,10 +7,19 @@ import {
   DEFAULT_APP_SETTINGS,
   FONT_FAMILIES,
   FONT_SIZES,
+  PORTRAIT_OPACITY,
+  PORTRAIT_SCALE,
+  SIDEBAR_VIEWS,
   THEMES,
+  WALLPAPER_BLUR,
+  WALLPAPER_DIM,
+  type AppearanceMedia,
   type AppSettings,
+  type EditableSettings,
+  type MediaSlot,
 } from '@shared/session';
 import { AppFailure } from '../app-error';
+import { MEDIA_FILE_REGEX } from '../appearance-store';
 import { atomicWrite } from '../vault/atomic-write';
 
 const UUID_V4_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -43,18 +52,58 @@ const windowBoundsSchema = z.strictObject({
   height: z.number().int().min(520).max(10000),
 });
 
-const storedSettingsSchema = z.strictObject({
+/** v2.1 起的外觀設定：缺少或超出範圍時只有該項回到預設值。 */
+const percentSchema = (range: { min: number; max: number; default: number }) =>
+  z.number().int().min(range.min).max(range.max).default(range.default).catch(range.default);
+
+const mediaSchema = z
+  .object({
+    fileName: z.string().regex(MEDIA_FILE_REGEX),
+    kind: z.enum(['image', 'video']),
+  })
+  .nullable()
+  .default(null)
+  .catch(null);
+
+// 不認識的欄位（舊版的 sidebarView、較新版本新增的設定）略過即可，不能因此重設整份設定。
+const storedSettingsSchema = z.object({
   vaultPath: z.string().min(1).nullable(),
   deviceId: z.string().regex(UUID_V4_REGEX),
   autoLockMinutes: z.number().int().refine((n) => ALLOWED_LOCK_MINUTES.has(n)),
   sidebarOpen: z.boolean(),
-  sidebarView: z.enum(['timeline', 'calendar']),
-  // v1 的設定檔沒有外觀欄位；必須補預設值，否則整份設定（含 Vault 路徑）會被視為無效而重設。
+  // 舊版的設定檔沒有以下欄位；必須補預設值，否則整份設定（含 Vault 路徑）會被視為無效而重設。
   theme: z.enum(THEMES).default(DEFAULT_APP_SETTINGS.theme),
   fontFamily: z.enum(FONT_FAMILIES).default(DEFAULT_APP_SETTINGS.fontFamily),
   fontSize: z.enum(FONT_SIZES).default(DEFAULT_APP_SETTINGS.fontSize),
+  defaultView: z.enum(SIDEBAR_VIEWS).default(DEFAULT_APP_SETTINGS.defaultView),
+  pinFavorites: z.boolean().default(DEFAULT_APP_SETTINGS.pinFavorites),
+  confirmFavoriteDelete: z.boolean().default(DEFAULT_APP_SETTINGS.confirmFavoriteDelete),
+  wallpaperDim: percentSchema(WALLPAPER_DIM),
+  wallpaperBlur: percentSchema(WALLPAPER_BLUR),
+  wallpaperParallax: z.boolean().default(false).catch(false),
+  portraitScale: percentSchema(PORTRAIT_SCALE),
+  portraitOpacity: percentSchema(PORTRAIT_OPACITY),
+  wallpaper: mediaSchema,
+  portrait: mediaSchema,
   windowBounds: windowBoundsSchema.optional(),
 });
+
+/** renderer 能修改的欄位。新增設定時若漏列，型別檢查會失敗。 */
+const EDITABLE_KEYS = Object.keys({
+  autoLockMinutes: true,
+  sidebarOpen: true,
+  defaultView: true,
+  pinFavorites: true,
+  confirmFavoriteDelete: true,
+  theme: true,
+  fontFamily: true,
+  fontSize: true,
+  wallpaperDim: true,
+  wallpaperBlur: true,
+  wallpaperParallax: true,
+  portraitScale: true,
+  portraitOpacity: true,
+} satisfies Record<keyof EditableSettings, true>) as Array<keyof EditableSettings>;
 
 function createDefaultSettings(): StoredSettings {
   return {
@@ -139,11 +188,11 @@ export class SettingsStore {
   }
 
   getAppSettings(): AppSettings {
-    const { autoLockMinutes, sidebarOpen, sidebarView, theme, fontFamily, fontSize } = this.data;
-    return { autoLockMinutes, sidebarOpen, sidebarView, theme, fontFamily, fontSize };
+    const { vaultPath: _path, deviceId: _device, windowBounds: _bounds, ...settings } = this.data;
+    return settings;
   }
 
-  async updateAppSettings(patch: Partial<AppSettings>): Promise<AppSettings> {
+  async updateAppSettings(patch: Partial<EditableSettings>): Promise<AppSettings> {
     if (
       patch.autoLockMinutes !== undefined &&
       !ALLOWED_LOCK_MINUTES.has(patch.autoLockMinutes)
@@ -151,17 +200,21 @@ export class SettingsStore {
       throw new AppFailure('INVALID_INPUT', 'Invalid autoLockMinutes option');
     }
 
-    this.data = {
-      ...this.data,
-      ...(patch.autoLockMinutes !== undefined ? { autoLockMinutes: patch.autoLockMinutes } : {}),
-      ...(patch.sidebarOpen !== undefined ? { sidebarOpen: patch.sidebarOpen } : {}),
-      ...(patch.sidebarView !== undefined ? { sidebarView: patch.sidebarView } : {}),
-      ...(patch.theme !== undefined ? { theme: patch.theme } : {}),
-      ...(patch.fontFamily !== undefined ? { fontFamily: patch.fontFamily } : {}),
-      ...(patch.fontSize !== undefined ? { fontSize: patch.fontSize } : {}),
-    };
+    const changes = Object.fromEntries(
+      EDITABLE_KEYS.filter((key) => patch[key] !== undefined).map((key) => [key, patch[key]]),
+    ) as Partial<EditableSettings>;
+    this.data = { ...this.data, ...changes };
     await this.persist();
     return this.getAppSettings();
+  }
+
+  getMedia(slot: MediaSlot): AppearanceMedia | null {
+    return this.data[slot];
+  }
+
+  async setMedia(slot: MediaSlot, media: AppearanceMedia | null): Promise<void> {
+    this.data = { ...this.data, [slot]: media };
+    await this.persist();
   }
 
   getVaultPath(): string | null {

@@ -22,7 +22,8 @@ function makeSummary(id: string, revision: number, title = '', body = '') {
     revision,
     title,
     excerpt: body,
-    hasImages: false,
+    firstImageAssetId: null,
+    starred: false,
   };
 }
 

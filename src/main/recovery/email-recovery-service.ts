@@ -12,6 +12,7 @@ import type { SessionManager } from '../session/session-manager';
 import type { EmailRecoveryStore } from './email-recovery-store';
 import type { GmailCredentials, MailSender } from './mail-sender';
 import { OtpChallenge } from './otp-challenge';
+import { buildResetMail } from './reset-mail';
 
 const EMAIL_REGEX = /^[^\s@<>(),;:"\\[\]]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/;
 
@@ -133,17 +134,7 @@ export class EmailRecoveryService {
     await this.withMail(async () => {
       const generation = this.generation;
       const code = this.otp.generate();
-      await this.sender.sendToSelf(credentials, {
-        subject: 'Nocturne 重設密碼驗證碼',
-        text: [
-          '你的 Nocturne 驗證碼：',
-          '',
-          code,
-          '',
-          '10 分鐘內有效，只能使用一次。請在同一台電腦的 Nocturne 視窗中輸入。',
-          '如果不是你本人操作，請不要理會這封信，並確認是誰在使用你的電腦。',
-        ].join('\n'),
-      });
+      await this.sender.sendToSelf(credentials, buildResetMail(code));
       if (generation !== this.generation) {
         throw new AppFailure('OTP_EXPIRED', 'Session changed while sending the code');
       }
@@ -161,6 +152,16 @@ export class EmailRecoveryService {
     this.session.assertReadyForReset();
     this.otp.verify(input.code, vaultId);
     return this.session.resetPasswordWithDek(input.newPassword, vaultId, () => loaded.unwrapDek());
+  }
+
+  /** 鎖定中，且目前的日記庫有等待輸入的驗證碼。 */
+  async hasPendingCode(): Promise<boolean> {
+    try {
+      this.session.assertReadyForReset();
+      return this.otp.expiresInMs(await this.session.readVaultId()) !== null;
+    } catch {
+      return false;
+    }
   }
 
   /** 解鎖、切換日記庫或結束 App 時呼叫。 */

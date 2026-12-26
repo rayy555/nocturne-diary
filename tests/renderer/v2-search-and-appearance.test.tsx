@@ -22,7 +22,8 @@ function makeDoc(id: string, title: string, body: string, time: string): EntryDo
     revision: 1,
     title,
     excerpt: body,
-    hasImages: false,
+    firstImageAssetId: null,
+    starred: false,
     body,
   };
 }
@@ -64,6 +65,8 @@ function install(overrides: { search?: ReturnType<typeof vi.fn>; settings?: Part
       update: vi.fn(async (patch: Partial<AppSettings>) => ok((settings = { ...settings, ...patch }))),
     },
     emailRecovery: {
+      takeResetLink: async () => ok(null),
+      onResetLinkReceived: () => () => undefined,
       getStatus: async () =>
         ok({
           state: 'disabled',

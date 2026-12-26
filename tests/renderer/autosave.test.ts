@@ -13,7 +13,8 @@ function makeSummary(id: string, revision: number, title: string, body: string):
     revision,
     title,
     excerpt: body.slice(0, 80),
-    hasImages: false,
+    firstImageAssetId: null,
+    starred: false,
   };
 }
 
@@ -332,5 +333,226 @@ describe('AutosaveController', () => {
     expect(await ctrl.flushForLockOrQuit()).toBe(true);
     expect(create).toHaveBeenCalledTimes(1);
     expect(create).toHaveBeenCalledWith({ title: '', body: 'v1 mine later' });
+  });
+
+  describe('珍藏', () => {
+    /** 有 revision 檢查的假主行程；每次請求都等 50ms，才有「儲存進行中」可測。 */
+    function setup(options: { entryId?: string | null; starred?: boolean } = {}) {
+      const entryId = options.entryId === undefined ? 'id-1' : options.entryId;
+      const stored = { revision: entryId === null ? 0 : 1, title: '', body: '原文', starred: options.starred ?? false };
+      const calls: unknown[] = [];
+      const respond = async (
+        input: { title: string; body: string; starred?: boolean; baseRevision?: number },
+      ): Promise<Result<SaveEntryResult>> => {
+        calls.push(input);
+        await new Promise((r) => setTimeout(r, 50));
+        if ((input.baseRevision ?? 0) !== stored.revision) return err('REVISION_CONFLICT', '');
+        Object.assign(stored, {
+          revision: stored.revision + 1,
+          title: input.title,
+          body: input.body,
+          starred: input.starred ?? stored.starred,
+        });
+        const entry = { ...makeSummary('id-1', stored.revision, input.title, input.body), starred: stored.starred };
+        return ok({ entry, durability: 'disk' });
+      };
+      const ctrl = new AutosaveController({
+        api: { create: respond, save: respond },
+        entryId,
+        revision: stored.revision,
+        initialContent: { title: '', body: entryId === null ? '' : '原文' },
+        initialStarred: stored.starred,
+      });
+      return { ctrl, stored, calls };
+    }
+
+    it('打字未存時按珍藏：一次送出文字與珍藏，不等防抖', async () => {
+      const { ctrl, stored, calls } = setup();
+      ctrl.schedule({ title: '', body: '原文，還沒存' });
+      ctrl.setStarred(true);
+      await vi.advanceTimersByTimeAsync(50);
+      expect(stored).toMatchObject({ body: '原文，還沒存', starred: true, revision: 2 });
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(calls).toHaveLength(1);
+      expect(ctrl.getStatus()).toBe('saved');
+    });
+
+    it('儲存進行中連按珍藏並繼續打字：依序送出，沒有衝突，最後狀態正確', async () => {
+      const { ctrl, stored, calls } = setup();
+      ctrl.schedule({ title: '', body: '一' });
+      await vi.advanceTimersByTimeAsync(810);
+      expect(calls).toHaveLength(1);
+      ctrl.setStarred(true);
+      ctrl.setStarred(false);
+      ctrl.setStarred(true);
+      ctrl.schedule({ title: '', body: '一二' });
+      await vi.advanceTimersByTimeAsync(200);
+      expect(stored).toMatchObject({ body: '一二', starred: true, revision: 3 });
+      expect(ctrl.getStatus()).toBe('saved');
+      // 送出途中又取消：完成後補送一次，以最後的選擇為準
+      ctrl.setStarred(false);
+      ctrl.setStarred(true);
+      await vi.advanceTimersByTimeAsync(200);
+      expect(stored.starred).toBe(true);
+      expect(ctrl.getStatus()).toBe('saved');
+    });
+
+    it('純文字儲存不帶珍藏欄位，不會改動既有狀態', async () => {
+      const { ctrl, stored, calls } = setup({ starred: true });
+      ctrl.schedule({ title: '', body: '改' });
+      expect(await Promise.all([ctrl.flush(), vi.advanceTimersByTimeAsync(100)])).toContain(true);
+      expect(calls[0]).not.toHaveProperty('starred');
+      expect(stored.starred).toBe(true);
+    });
+
+    it('空白稿先珍藏：不建立檔案；寫下內容後隨 create 一起寫入', async () => {
+      const { ctrl, stored, calls } = setup({ entryId: null });
+      ctrl.setStarred(true);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(calls).toEqual([]);
+      expect(ctrl.getStatus()).toBe('idle');
+      ctrl.schedule({ title: '', body: '第一句' });
+      await vi.advanceTimersByTimeAsync(900);
+      expect(calls).toEqual([{ title: '', body: '第一句', starred: true }]);
+      expect(stored.starred).toBe(true);
+    });
+
+    it('組字中按珍藏不送出半個字；組字結束後一起存', async () => {
+      const { ctrl, stored, calls } = setup();
+      ctrl.schedule({ title: '', body: '原文ㄨ' }, true);
+      ctrl.setStarred(true);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(calls).toEqual([]);
+      ctrl.schedule({ title: '', body: '原文晚' });
+      await vi.advanceTimersByTimeAsync(900);
+      expect(stored).toMatchObject({ body: '原文晚', starred: true });
+    });
+
+    it('寫入失敗會自動重試珍藏；衝突時不重送，也不因只改珍藏而另存新篇', async () => {
+      const save = vi.fn().mockResolvedValueOnce(err('IO_ERROR', ''));
+      const create = vi.fn();
+      const ctrl = new AutosaveController({
+        api: { create, save },
+        entryId: 'id-1',
+        revision: 1,
+        initialContent: { title: '', body: '原文' },
+      });
+      ctrl.setStarred(true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(ctrl.getStatus()).toBe('error');
+      save.mockResolvedValueOnce(err('REVISION_CONFLICT', ''));
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(save).toHaveBeenLastCalledWith({ id: 'id-1', baseRevision: 1, title: '', body: '原文', starred: true });
+      expect(ctrl.getStatus()).toBe('conflict');
+      ctrl.setStarred(false);
+      ctrl.setStarred(true);
+      expect(await ctrl.flushForLockOrQuit()).toBe(false);
+      expect(save).toHaveBeenCalledTimes(2);
+      expect(create).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('修改日期與時間', () => {
+    const yesterday = { localDate: '2026-12-25', time: '23:50' };
+    const respondWith = (delay: number) => {
+      const calls: Array<Record<string, unknown>> = [];
+      let revision = 1;
+      let localDate = '2026-12-26';
+      const respond = async (input: {
+        title: string;
+        body: string;
+        moment?: { localDate: string };
+      }): Promise<Result<SaveEntryResult>> => {
+        calls.push(input);
+        await new Promise((r) => setTimeout(r, delay));
+        revision += 1;
+        localDate = input.moment?.localDate ?? localDate;
+        return ok({
+          entry: { ...makeSummary('id-1', revision, input.title, input.body), localDate },
+          durability: 'disk',
+        });
+      };
+      return { calls, respond, localDate: () => localDate };
+    };
+    const existing = (respond: AutosaveApi['save'] & AutosaveApi['create']) =>
+      new AutosaveController({
+        api: { create: respond, save: respond },
+        entryId: 'id-1',
+        revision: 1,
+        localDate: '2026-12-26',
+        initialContent: { title: '', body: '原文' },
+      });
+
+    it('未存的文字與新日期在同一次儲存送出；之後的儲存不再帶日期', async () => {
+      const { calls, respond } = respondWith(10);
+      const ctrl = existing(respond);
+      ctrl.schedule({ title: '', body: '原文，還沒存' });
+      ctrl.setMoment(yesterday);
+      await vi.advanceTimersByTimeAsync(20);
+      expect(calls).toEqual([
+        { id: 'id-1', baseRevision: 1, title: '', body: '原文，還沒存', moment: yesterday },
+      ]);
+      expect(ctrl.getPendingMoment()).toBeNull();
+      ctrl.schedule({ title: '', body: '繼續寫' });
+      await vi.advanceTimersByTimeAsync(900);
+      expect(calls[1]).toEqual({ id: 'id-1', baseRevision: 2, title: '', body: '繼續寫' });
+    });
+
+    it('儲存途中再改一次，以最後的日期為準，沒有版本衝突', async () => {
+      const { calls, respond, localDate } = respondWith(50);
+      const ctrl = existing(respond);
+      ctrl.setMoment(yesterday);
+      await vi.advanceTimersByTimeAsync(10);
+      const latest = { localDate: '2026-12-24', time: '09:00' };
+      ctrl.setMoment(latest);
+      ctrl.schedule({ title: '', body: '途中打的字' });
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(calls.map((c) => c['baseRevision'])).toEqual([1, 2]);
+      expect(calls[1]).toMatchObject({ moment: latest, body: '途中打的字' });
+      expect(localDate()).toBe('2026-12-24');
+      expect(ctrl.getStatus()).toBe('saved');
+    });
+
+    it('空白稿只先記住日期，寫下內容後隨 create 寫入', async () => {
+      const { calls, respond } = respondWith(10);
+      const ctrl = new AutosaveController({
+        api: { create: respond, save: respond },
+        entryId: null,
+        revision: 0,
+        localDate: '2026-12-26',
+        initialContent: { title: '', body: '' },
+      });
+      ctrl.setMoment(yesterday);
+      expect(await ctrl.flush()).toBe(true);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(calls).toEqual([]);
+      ctrl.schedule({ title: '', body: '第一句' });
+      await vi.advanceTimersByTimeAsync(900);
+      expect(calls).toEqual([{ localDate: '2026-12-26', moment: yesterday, title: '', body: '第一句' }]);
+    });
+
+    it('寫入失敗會重試日期；組字中不送出，組完一起存', async () => {
+      const save = vi.fn().mockResolvedValueOnce(err('IO_ERROR', ''));
+      const ctrl = existing(save as never);
+      ctrl.schedule({ title: '', body: '原文ㄨ' }, true);
+      ctrl.setMoment(yesterday);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(save).not.toHaveBeenCalled();
+      ctrl.schedule({ title: '', body: '原文晚' });
+      await vi.advanceTimersByTimeAsync(900);
+      expect(ctrl.getStatus()).toBe('error');
+      save.mockResolvedValueOnce(
+        ok({ entry: makeSummary('id-1', 2, '', '原文晚'), durability: 'disk' as const }),
+      );
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(save).toHaveBeenLastCalledWith({
+        id: 'id-1',
+        baseRevision: 1,
+        title: '',
+        body: '原文晚',
+        moment: yesterday,
+      });
+      expect(ctrl.getStatus()).toBe('saved');
+    });
   });
 });

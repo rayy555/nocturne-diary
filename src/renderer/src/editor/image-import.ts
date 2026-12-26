@@ -5,6 +5,7 @@ import {
   IMAGE_WEBP_QUALITY,
 } from '@shared/constants';
 import type { ImportImageInput } from '@shared/entry';
+import { getErrorMessage } from '../lib/error-messages';
 
 export class ImageImportError extends Error {
   constructor(message: string) {
@@ -47,7 +48,7 @@ export async function encodeImageToWebp(blob: Blob): Promise<ImportImageInput> {
   try {
     bitmap = await createImageBitmap(blob);
   } catch {
-    throw new ImageImportError('不支援這種圖片格式');
+    throw new ImageImportError(getErrorMessage('IMAGE_UNSUPPORTED'));
   }
 
   try {

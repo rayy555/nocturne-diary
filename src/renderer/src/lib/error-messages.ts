@@ -1,3 +1,4 @@
+import { IMAGE_PICK_MAX_FILES } from '@shared/constants';
 import type { ErrorCode } from '@shared/result';
 
 /**
@@ -36,6 +37,13 @@ export const ERROR_MESSAGES: Record<ErrorCode, string> = {
   DECRYPT_FAILED: '無法解密這份檔案',
   IMAGE_INVALID: '這張圖片格式不正確或超出尺寸限制',
   IMAGE_TOO_LARGE: '圖片檔案過大，請選擇較小的圖片',
+  IMAGE_TOO_MANY: `一次最多插入 ${IMAGE_PICK_MAX_FILES} 張圖片，請分次選取`,
+  IMAGE_UNSUPPORTED: '不支援這種圖片格式，請使用 PNG、JPG、WebP、GIF 或 BMP',
+  IMAGE_UNREADABLE: '無法讀取這個檔案，可能已被移動或正由其他程式使用',
+
+  MEDIA_UNSUPPORTED: '不支援這個檔案。背景可用 JPG、PNG、WebP、MP4 或 WebM，立繪可用 PNG 或 WebP',
+  MEDIA_TOO_LARGE: '檔案過大。圖片上限 50 MB，影片上限 500 MB',
+  MEDIA_UNREADABLE: '無法讀取這個檔案，可能已被移動或正由其他程式使用',
 
   IO_ERROR: '無法讀寫磁碟，請確認儲存裝置與權限',
   INTERNAL: '發生未預期的錯誤，請稍後再試',

@@ -2,7 +2,16 @@
 // 使用暫存 userData 與測試用 v1 日記庫，不碰真正的設定與日記。
 // 正式版已關閉 Node 除錯入口，因此只透過 Chromium 的 CDP 操作畫面。
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import {
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -20,8 +29,25 @@ for (const [name, content] of Object.entries(fixture.files)) {
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, Buffer.from(content, 'base64'));
 }
-mkdirSync(userData, { recursive: true });
-writeFileSync(join(userData, 'settings.json'), JSON.stringify({ ...fixture.settings, vaultPath }));
+mkdirSync(join(userData, 'appearance'), { recursive: true });
+const wallpaper = { fileName: `${randomUUID()}.png`, kind: 'image' };
+copyFileSync(
+  join(import.meta.dirname, '..', 'build', 'icon.png'),
+  join(userData, 'appearance', wallpaper.fileName),
+);
+writeFileSync(
+  join(userData, 'settings.json'),
+  JSON.stringify({ ...fixture.settings, vaultPath, wallpaper }),
+);
+
+/** 目前登錄的 nocturne:// 開啟指令；沒有註冊時為 null。 */
+function readLinkCommand() {
+  if (process.platform !== 'win32') return null;
+  const key = 'HKCU\\Software\\Classes\\nocturne\\shell\\open\\command';
+  const result = spawnSync('reg', ['query', key, '/ve'], { encoding: 'utf8' });
+  return result.status === 0 ? result.stdout : null;
+}
+const linkBefore = readLinkCommand();
 
 const port = await new Promise((done) => {
   const server = createServer().listen(0, '127.0.0.1', () => {
@@ -62,6 +88,13 @@ try {
   await page.getByLabel('篇名').waitFor();
   const listed = await page.evaluate(() => window.nocturne.entries.list());
   check('v1 vault unlocked, 2 entries readable', listed.ok && listed.value.entries.length === 2);
+  const background = page.locator('.wallpaper img');
+  await background.waitFor({ state: 'attached' });
+  check(
+    'wallpaper protocol and glass mode',
+    (await background.evaluate((el) => el.decode().then(() => el.naturalWidth > 0))) &&
+      (await page.locator('html').getAttribute('data-wallpaper')) === 'on',
+  );
 
   await page.getByRole('button', { name: '新的一篇' }).click();
   await page.getByLabel('篇名').fill('打包驗證');
@@ -91,6 +124,16 @@ try {
   await page.getByRole('button', { name: '上鎖' }).click();
   await password.waitFor();
   check('locked', (await page.evaluate(() => window.nocturne.entries.list())).ok === false);
+  check('no wallpaper on lock screen', (await page.locator('.wallpaper').count()) === 0);
+
+  // 相同設定資料夾再啟動一次：應轉交連結後立刻結束，不開第二個視窗
+  const second = spawn(exe, [`--user-data-dir=${userData}`, 'nocturne://reset-password?code=123456'], {
+    stdio: 'ignore',
+  });
+  await new Promise((done) => second.once('exit', done));
+  await page.getByText('這個重設連結已經失效').waitFor();
+  check('reset link forwarded to the running window', context.pages().length === 1);
+  check('test run leaves nocturne:// registration untouched', readLinkCommand() === linkBefore);
   check('no renderer errors', errors.length === 0);
   const leftovers = readdirSync(join(vaultPath, 'entries')).filter((f) => !f.endsWith('.enc'));
   check('entries folder contains only ciphertext', leftovers.length === 0);

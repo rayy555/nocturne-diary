@@ -1,6 +1,6 @@
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import net from 'node:net';
-import { tmpdir } from 'node:os';
+import { hostname, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import dns from 'node:dns';
 import tls from 'node:tls';
@@ -20,6 +20,7 @@ import {
   type MailMessage,
   type MailSender,
 } from '../../src/main/recovery/mail-sender';
+import { buildResetMail } from '../../src/main/recovery/reset-mail';
 import { OtpChallenge } from '../../src/main/recovery/otp-challenge';
 import { SessionManager } from '../../src/main/session/session-manager';
 import { SettingsStore } from '../../src/main/settings/settings-store';
@@ -299,6 +300,25 @@ describe('Gmail 驗證碼重設', () => {
     expect((await service.getStatus()).state).toBe('enabled');
   });
 
+  it('hasPendingCode：只有鎖定、寄出後、未過期、未作廢期間為 true', async () => {
+    const { session, service } = await createContext();
+    await session.unlock(fixture.password);
+    await service.enable({ currentPassword: fixture.password, email: EMAIL, appPassword: APP_PASSWORD });
+    expect(await service.hasPendingCode()).toBe(false);
+    await session.lock('manual');
+    expect(await service.hasPendingCode()).toBe(false);
+    await service.requestCode();
+    expect(await service.hasPendingCode()).toBe(true);
+    clock += 600_000;
+    expect(await service.hasPendingCode()).toBe(false);
+    await service.requestCode();
+    expect(await service.hasPendingCode()).toBe(true);
+    await session.unlock(fixture.password);
+    expect(await service.hasPendingCode()).toBe(false);
+    await session.lock('manual');
+    expect(await service.hasPendingCode()).toBe(false);
+  });
+
   it('輸錯 5 次作廢（並行也算）；冷卻 60 秒內不能重寄；過期失效', async () => {
     const { session, service, sender } = await createContext();
     await session.unlock(fixture.password);
@@ -336,8 +356,11 @@ describe('Gmail 驗證碼重設', () => {
 
     let release!: () => void;
     sender.gate = new Promise((resolve) => (release = resolve));
+    const send = vi.spyOn(sender, 'sendToSelf');
     const pending = codeOf(service.requestCode());
-    await vi.waitFor(async () => expect(await codeOf(service.requestCode())).toBe('BUSY'));
+    // 先等第一封真的開始寄，否則第二次請求可能搶先寄出，卡在 gate 上
+    await vi.waitFor(() => expect(send).toHaveBeenCalled(), { timeout: 10_000 });
+    expect(await codeOf(service.requestCode())).toBe('BUSY');
     await session.unlock(fixture.password);
     release();
     expect(await pending).toBe('OTP_EXPIRED');
@@ -453,6 +476,19 @@ describe('GmailSender 經由真實 nodemailer 連到本機 SMTP', () => {
     expect(extractCode(smtp.messages[0]!.text)).toBe('012345');
     expect(smtp.messages[0]!.raw).toMatch(new RegExp(`^To: ${EMAIL}`, 'm'));
     expect(smtp.messages[0]!.raw).not.toMatch(/x-mailer/i);
+  });
+
+  it('重設信以 multipart/alternative 寄出：純文字備援與 HTML 都完整，且不夾帶驗證碼以外的識別資訊', async () => {
+    const sender = new GmailSender();
+    await sender.sendToSelf({ email: EMAIL, appPassword: 'abcdefghijklmnop' }, buildResetMail('012345'));
+    const { raw, text, html } = smtp.messages[0]!;
+    expect(raw).toMatch(/^content-type: multipart\/alternative/im);
+    // 純文字在前，不支援 HTML 的郵件程式才會選到它
+    expect(raw.search(/content-type: text\/plain/i)).toBeLessThan(raw.search(/content-type: text\/html/i));
+    expect(extractCode(text)).toBe('012345');
+    expect(html).toContain('href="nocturne://reset-password?code=012345"');
+    expect(html).toContain('點此重設主密碼');
+    expect(raw).not.toContain(hostname());
   });
 
   it('登入被拒與無法連線回傳不同代碼，且不夾帶原始訊息', async () => {
