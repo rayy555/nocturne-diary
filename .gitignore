@@ -1,0 +1,16 @@
+﻿node_modules/
+dist/
+dist-electron/
+out/
+release/
+build/
+.vite/
+*.local
+.env
+.env.*
+*.log
+coverage/
+vault/
+*.nocturne-vault/
+.DS_Store
+Thumbs.db
