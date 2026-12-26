@@ -1,0 +1,186 @@
+import { useMemo, useState } from 'react';
+import type { EntryId, EntrySummary, LocalDate } from '@shared/entry';
+import { Button } from '../components/Button';
+import { Icon } from '../components/Icon';
+import {
+  formatEntryTime,
+  getEntryDisplayTitle,
+  getTodayLocalDate,
+  parseLocalDateParts,
+} from '../lib/dates';
+import { buildCalendarMonthGrid, shiftYearMonth } from './calendar-grid';
+
+const WEEKDAY_HEADERS = ['日', '一', '二', '三', '四', '五', '六'] as const;
+
+interface CalendarProps {
+  entries: readonly EntrySummary[];
+  activeEntryId: EntryId | null;
+  today?: LocalDate;
+  onSelectEntry(id: EntryId): void;
+  onCreateForDate(localDate: LocalDate): void;
+}
+
+export function Calendar({
+  entries,
+  activeEntryId,
+  today: todayProp,
+  onSelectEntry,
+  onCreateForDate,
+}: CalendarProps) {
+  const today = todayProp ?? getTodayLocalDate();
+  const todayParts = parseLocalDateParts(today);
+
+  const [viewMonth, setViewMonth] = useState({ year: todayParts.year, month: todayParts.month });
+  const [selectedDate, setSelectedDate] = useState<LocalDate>(today);
+
+  const datesWithEntries = useMemo(() => {
+    const set = new Set<LocalDate>();
+    for (const entry of entries) {
+      set.add(entry.localDate);
+    }
+    return set;
+  }, [entries]);
+
+  const cells = useMemo(
+    () => buildCalendarMonthGrid(viewMonth.year, viewMonth.month, today, datesWithEntries),
+    [viewMonth.year, viewMonth.month, today, datesWithEntries],
+  );
+
+  const dayEntries = useMemo(
+    () =>
+      entries
+        .filter((e) => e.localDate === selectedDate)
+        .sort((a, b) =>
+          a.createdAt !== b.createdAt ? (a.createdAt > b.createdAt ? -1 : 1) : a.id.localeCompare(b.id),
+        ),
+    [entries, selectedDate],
+  );
+
+  const isSelectedFuture = selectedDate > today;
+  const selectedParts = parseLocalDateParts(selectedDate);
+
+  const handleGoToday = () => {
+    setViewMonth({ year: todayParts.year, month: todayParts.month });
+    setSelectedDate(today);
+  };
+
+  return (
+    <div className="calendar-panel">
+      <div className="calendar-nav">
+        <span className="calendar-nav__title">
+          {viewMonth.year} 年 {viewMonth.month} 月
+        </span>
+        <div className="calendar-nav__actions">
+          <button
+            type="button"
+            className="link-btn"
+            onClick={handleGoToday}
+          >
+            回到今天
+          </button>
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label="上個月"
+            onClick={() => setViewMonth((m) => shiftYearMonth(m.year, m.month, -1))}
+          >
+            <Icon name="chevronLeft" size={15} />
+          </button>
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label="下個月"
+            onClick={() => setViewMonth((m) => shiftYearMonth(m.year, m.month, 1))}
+          >
+            <Icon name="chevronRight" size={15} />
+          </button>
+        </div>
+      </div>
+
+      <div className="calendar-weekdays" aria-hidden="true">
+        {WEEKDAY_HEADERS.map((label) => (
+          <span key={label} className="calendar-weekday">
+            {label}
+          </span>
+        ))}
+      </div>
+
+      <div className="calendar-grid" role="grid" aria-label="日曆">
+        {cells.map((cell) => {
+          const isSelected = cell.localDate === selectedDate;
+          return (
+            <button
+              key={cell.localDate}
+              type="button"
+              className={[
+                'calendar-cell',
+                !cell.inCurrentMonth ? 'calendar-cell--outside' : '',
+                cell.isToday ? 'calendar-cell--today' : '',
+                isSelected ? 'calendar-cell--selected' : '',
+                cell.isFuture ? 'calendar-cell--future' : '',
+              ]
+                .filter(Boolean)
+                .join(' ')}
+              aria-label={`${cell.localDate}${cell.hasEntries ? '（有日記）' : ''}`}
+              aria-pressed={isSelected}
+              onClick={() => {
+                setSelectedDate(cell.localDate);
+                if (!cell.inCurrentMonth) {
+                  const parts = parseLocalDateParts(cell.localDate);
+                  setViewMonth({ year: parts.year, month: parts.month });
+                }
+              }}
+            >
+              <span>{cell.day}</span>
+              {cell.hasEntries && <span className="calendar-cell__dot" aria-hidden="true" />}
+            </button>
+          );
+        })}
+      </div>
+
+      <div className="calendar-day-section">
+        <div className="calendar-day-section__header">
+          <span className="calendar-day-section__label">
+            {selectedParts.month} 月 {selectedParts.day} 日
+          </span>
+          {!isSelectedFuture && (
+            <Button
+              variant="ghost"
+              className="calendar-day-section__add"
+              onClick={() => onCreateForDate(selectedDate)}
+            >
+              在這天寫一篇
+            </Button>
+          )}
+        </div>
+
+        {dayEntries.length === 0 ? (
+          <p className="field__hint">
+            {isSelectedFuture ? '未來的日期無法新增日記' : '這天還沒有日記'}
+          </p>
+        ) : (
+          <div className="timeline-group__items" role="list" aria-label="當日日記">
+            {dayEntries.map((entry) => {
+              const selected = entry.id === activeEntryId;
+              return (
+                <div key={entry.id} role="listitem">
+                  <button
+                    type="button"
+                    className={`timeline-item${selected ? ' timeline-item--active' : ''}`}
+                    aria-current={selected ? 'true' : undefined}
+                    onClick={() => onSelectEntry(entry.id)}
+                  >
+                    <span className="timeline-item__time">
+                      {formatEntryTime(entry.createdAt, entry.tzOffsetMinutes)}
+                    </span>
+                    <span className="timeline-item__title">{getEntryDisplayTitle(entry)}</span>
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

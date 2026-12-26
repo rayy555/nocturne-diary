@@ -10,7 +10,14 @@ export type IconName =
   | 'folder'
   | 'arrowLeft'
   | 'alert'
-  | 'close';
+  | 'close'
+  | 'menu'
+  | 'focus'
+  | 'plus'
+  | 'more'
+  | 'trash'
+  | 'chevronLeft'
+  | 'chevronRight';
 
 interface IconProps extends SVGProps<SVGSVGElement> {
   name: IconName;
@@ -85,6 +92,43 @@ export function Icon({ name, size = 16, ...rest }: IconProps) {
           <path d="M6 6l12 12" />
         </>
       )}
+      {name === 'menu' && (
+        <>
+          <path d="M4 6h16" />
+          <path d="M4 12h16" />
+          <path d="M4 18h16" />
+        </>
+      )}
+      {name === 'focus' && (
+        <>
+          <path d="M8 3H5a2 2 0 0 0-2 2v3" />
+          <path d="M21 8V5a2 2 0 0 0-2-2h-3" />
+          <path d="M3 16v3a2 2 0 0 0 2 2h3" />
+          <path d="M16 21h3a2 2 0 0 0 2-2v-3" />
+        </>
+      )}
+      {name === 'plus' && (
+        <>
+          <path d="M12 5v14" />
+          <path d="M5 12h14" />
+        </>
+      )}
+      {name === 'more' && (
+        <>
+          <circle cx="5" cy="12" r="1.5" fill="currentColor" stroke="none" />
+          <circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none" />
+          <circle cx="19" cy="12" r="1.5" fill="currentColor" stroke="none" />
+        </>
+      )}
+      {name === 'trash' && (
+        <>
+          <path d="M3 6h18" />
+          <path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2" />
+          <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+        </>
+      )}
+      {name === 'chevronLeft' && <path d="M15 18l-6-6 6-6" />}
+      {name === 'chevronRight' && <path d="M9 18l6-6-6-6" />}
     </svg>
   );
 }

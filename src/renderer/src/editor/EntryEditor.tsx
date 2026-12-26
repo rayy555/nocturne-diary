@@ -23,6 +23,7 @@ export interface EntryEditorHandle {
   focus(): void;
   getBody(): string;
   appendImage(imageUrl: string): void;
+  isComposing(): boolean;
 }
 
 export interface EntryEditorProps {
@@ -102,6 +103,9 @@ export const EntryEditor = forwardRef<EntryEditorHandle, EntryEditorProps>(funct
       view.dispatch({
         changes: { from: docEnd, to: docEnd, insert: snippet },
       });
+    },
+    isComposing() {
+      return viewRef.current?.composing ?? false;
     },
   }));
 

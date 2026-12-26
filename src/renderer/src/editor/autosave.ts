@@ -127,6 +127,10 @@ export class AutosaveController {
     return { ...this.latestDraft };
   }
 
+  getLastSaved(): DraftContent {
+    return { ...this.lastSaved };
+  }
+
   schedule(draft: DraftContent, isComposing = false): void {
     if (this.cancelled) return;
 

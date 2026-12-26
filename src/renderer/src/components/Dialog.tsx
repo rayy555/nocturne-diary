@@ -11,18 +11,38 @@ export interface DialogProps {
 /** 使用原生 <dialog> 的 showModal()，由瀏覽器處理焦點限制與 Esc 關閉。 */
 export function Dialog({ open, title, onClose, children }: DialogProps) {
   const dialogRef = useRef<HTMLDialogElement | null>(null);
+  const prevFocusRef = useRef<HTMLElement | null>(null);
   const titleId = useId();
 
   useEffect(() => {
     const dialog = dialogRef.current;
-    if (!dialog) return;
     if (open) {
-      if (!dialog.open && typeof dialog.showModal === 'function') {
-        dialog.showModal();
+      prevFocusRef.current =
+        document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      if (dialog && !dialog.open) {
+        if (typeof dialog.showModal === 'function') {
+          dialog.showModal();
+        } else {
+          dialog.setAttribute('open', '');
+        }
       }
-    } else if (dialog.open) {
-      dialog.close();
+      return () => {
+        if (dialog && dialog.open) {
+          if (typeof dialog.close === 'function') {
+            dialog.close();
+          } else {
+            dialog.removeAttribute('open');
+          }
+        }
+        // 關閉對話框後將焦點還原至原本元素（如編輯器，B5）
+        const prev = prevFocusRef.current;
+        prevFocusRef.current = null;
+        if (prev && prev.isConnected) {
+          prev.focus();
+        }
+      };
     }
+    return undefined;
   }, [open]);
 
   if (!open) return null;
